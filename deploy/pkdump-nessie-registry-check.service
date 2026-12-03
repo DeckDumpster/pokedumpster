@@ -1,0 +1,13 @@
+[Unit]
+Description=PokeDumpster stale ghcr.io login alarm (%i)
+# sp-q9pm46. Its own unit, so the Nessie backup check's exit status is the backup's
+# alone. Only the operator refreshes the login: `podman logout ghcr.io` on this host.
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=%h/.config/pkdump/lake.env
+OnFailure=pkdump-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'exec bash {{REPO_DIR}}/deploy/nessie-backup.sh %i registry-login'
+TimeoutStartSec=60

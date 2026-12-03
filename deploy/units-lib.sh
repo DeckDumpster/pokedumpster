@@ -100,6 +100,7 @@ PKDUMP_HOST_WIDE_UNIT_FILES=(
     pkdump-backup-check@.service     pkdump-backup-check@.timer
     pkdump-nessie-backup@.service    pkdump-nessie-backup@.timer
     pkdump-nessie-backup-check@.service pkdump-nessie-backup-check@.timer
+    pkdump-nessie-registry-check@.service pkdump-nessie-registry-check@.timer
     pkdump-alert@.service
     pkdump-diskcheck.service         pkdump-diskcheck.timer
     pkdump-tmpreap.service           pkdump-tmpreap.timer
@@ -250,7 +251,7 @@ _pkdump_units_install_host_wide() {
 
     # --- The shared Nessie catalog's backup and its alarm (sp-87nj2v) -------
     # Installed for every instance, enabled for none; inert without lake.env.
-    for unit in nessie-backup nessie-backup-check; do
+    for unit in nessie-backup nessie-backup-check nessie-registry-check; do
         for ext in service timer; do
             _pkdump_units_render "${systemd_user_dir}/pkdump-${unit}@.${ext}" nostamp \
                 "$repo_dir/deploy/pkdump-${unit}.${ext}" \

@@ -10,6 +10,7 @@
 # Usage:
 #   bash deploy/nessie-backup.sh <instance> backup   # export -> off-box, then verify it
 #   bash deploy/nessie-backup.sh <instance> check    # the alarm: exit 3 stale/absent, 4 corrupt
+#   bash deploy/nessie-backup.sh <instance> registry-login  # the stale ghcr.io login alarm (no lake needed)
 #   bash deploy/nessie-backup.sh <instance> drill    # restore into a SCRATCH Nessie, read every table
 #
 # ── HOW THE EXPORT IS TAKEN ─────────────────────────────────────────────────
@@ -36,8 +37,8 @@
 set -euo pipefail
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
-INSTANCE="${1:?usage: nessie-backup.sh <instance> backup|check|drill}"
-MODE="${2:?usage: nessie-backup.sh <instance> backup|check|drill}"
+INSTANCE="${1:?usage: nessie-backup.sh <instance> backup|check|drill|registry-login}"
+MODE="${2:?usage: nessie-backup.sh <instance> backup|check|drill|registry-login}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CONF_DIR="${HOME}/.config/pkdump/${INSTANCE}"
 LAKE_ENV="${PKDUMP_LAKE_ENV:-${HOME}/.config/pkdump/lake.env}"
@@ -51,10 +52,37 @@ KEEP="${PKDUMP_NESSIE_BACKUP_KEEP:-14}"
 
 die() { echo "nessie-backup: $*" >&2; exit 1; }
 
+[ -f "$ALERTS_ENV" ] && { set -a; . "$ALERTS_ENV"; set +a; }
+
+alarm() { # alarm <title> <body>
+    "${SCRIPT_DIR}/alert.sh" "$1" "$2" || echo "nessie-backup: the alert reached nobody (no Pushover channel configured)" >&2
+}
+
+# The alarm for a stale registry login: every ghcr.io credential in the saved authfile must
+# still get a pull token. Nothing here uses one, so a dead one is noise to remove, but it
+# breaks any pull that inherits it — and nothing else would say so.
+registry_login_check() {
+    local af="${REGISTRY_AUTH_FILE:-${XDG_RUNTIME_DIR}/containers/auth.json}" auth rc
+    [ -f "$af" ] || return 0
+    auth="$(jq -r '.auths["ghcr.io"].auth // ""' "$af")" || return 1
+    [ -n "$auth" ] || return 0
+    rc="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Authorization: Basic ${auth}" \
+        'https://ghcr.io/token?service=ghcr.io&scope=repository:projectnessie/nessie:pull')" || rc=000
+    [ "$rc" = 200 ] && return 0
+    alarm "PokeDumpster host's saved ghcr.io login is STALE (${INSTANCE})" "ghcr.io refused the login saved in ${af} (HTTP ${rc}). Pulls that inherit it get 403. Fix: podman logout ghcr.io (nothing here needs a login) or re-login with a current read-only token."
+    return 1
+}
+
+# The stale-login alarm is its own mode (sp-q9pm46): it needs no lake, backup or image, and
+# the backup check's exit status must not carry it.
+if [ "$MODE" = registry-login ]; then
+    registry_login_check
+    exit $?
+fi
+
 [ -f "$LAKE_ENV" ] || die "${LAKE_ENV} does not exist — this box has no lake configured (bash deploy/setup-lake.sh ${INSTANCE})"
 # shellcheck disable=SC1090
 { set -a; . "$LAKE_ENV"; set +a; }
-[ -f "$ALERTS_ENV" ] && { set -a; . "$ALERTS_ENV"; set +a; }
 
 if [ -n "${PKDUMP_NESSIE_BACKUP_CREDENTIALS_FILE:-}" ]; then
     [ -n "${PKDUMP_NESSIE_BACKUP_PROFILE:-}" ] ||
@@ -186,9 +214,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-alarm() { # alarm <title> <body>
-    "${SCRIPT_DIR}/alert.sh" "$1" "$2" || echo "nessie-backup: the alert reached nobody (no Pushover channel configured)" >&2
-}
 
 # --- public images are pulled WITHOUT the saved registry login (sp-3679yx) --------------
 # Every image this script runs from ghcr.io is public. A saved ghcr.io login that GitHub
@@ -201,21 +226,6 @@ pull_public() { # pull_public <image> — a no-op when the image is already in t
     echo '{}' >"$af"
     podman pull --authfile "$af" "$1" >/dev/null || { rm -f "$af"; die "cannot pull public image $1"; }
     rm -f "$af"
-}
-
-# The alarm for a stale registry login: every ghcr.io credential in the saved authfile must
-# still get a pull token. Nothing here uses one, so a dead one is noise to remove, but it
-# breaks any pull that inherits it — and nothing else would say so.
-registry_login_check() {
-    local af="${REGISTRY_AUTH_FILE:-${XDG_RUNTIME_DIR}/containers/auth.json}" auth rc
-    [ -f "$af" ] || return 0
-    auth="$(jq -r '.auths["ghcr.io"].auth // ""' "$af")" || return 1
-    [ -n "$auth" ] || return 0
-    rc="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Authorization: Basic ${auth}" \
-        'https://ghcr.io/token?service=ghcr.io&scope=repository:projectnessie/nessie:pull')" || rc=000
-    [ "$rc" = 200 ] && return 0
-    alarm "PokeDumpster host's saved ghcr.io login is STALE (${INSTANCE})" "ghcr.io refused the login saved in ${af} (HTTP ${rc}). Pulls that inherit it get 403. Fix: podman logout ghcr.io (nothing here needs a login) or re-login with a current read-only token."
-    return 1
 }
 
 do_check() {
@@ -231,7 +241,7 @@ do_check() {
 }
 
 case "$MODE" in
-check) rc=0; registry_login_check || rc=$?; do_check || rc=$?; exit "$rc" ;;
+check) do_check; exit $? ;;
 
 backup)
     ID="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -278,5 +288,5 @@ drill)
     lake_job "$SCRATCH_URI" drill --manifest /work/fetched/manifest.json "${NS_ARGS[@]}"
     ;;
 
-*) die "unknown mode '${MODE}' (backup|check|drill)" ;;
+*) die "unknown mode '${MODE}' (backup|check|drill|registry-login)" ;;
 esac

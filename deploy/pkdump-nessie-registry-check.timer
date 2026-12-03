@@ -1,0 +1,10 @@
+[Unit]
+Description=PokeDumpster stale ghcr.io login alarm timer (%i)
+
+[Timer]
+# A stale login is not urgent; alert.sh suppresses repeats for 24h anyway.
+OnCalendar=*-*-* 07:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

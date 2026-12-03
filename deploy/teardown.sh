@@ -52,6 +52,7 @@ systemctl --user disable --now "pkdump-derive@${INSTANCE}.timer" 2>/dev/null || 
 systemctl --user disable --now "pkdump-prices@${INSTANCE}.timer" 2>/dev/null || true
 systemctl --user disable --now "pkdump-nessie-backup@${INSTANCE}.timer" 2>/dev/null || true
 systemctl --user disable --now "pkdump-nessie-backup-check@${INSTANCE}.timer" 2>/dev/null || true
+systemctl --user disable --now "pkdump-nessie-registry-check@${INSTANCE}.timer" 2>/dev/null || true
 systemctl --user disable --now "pkdump-value-snapshots@${INSTANCE}.timer" 2>/dev/null || true
 systemctl --user disable --now "pkdump-ship@${INSTANCE}.timer" 2>/dev/null || true
 systemctl --user disable --now "pkdump-heartbeat@${INSTANCE}.timer" 2>/dev/null || true
@@ -76,6 +77,7 @@ for _u in "$SERVICE_NAME" \
           "pkdump-prices@${INSTANCE}."{service,timer} \
           "pkdump-nessie-backup@${INSTANCE}."{service,timer} \
           "pkdump-nessie-backup-check@${INSTANCE}."{service,timer} \
+          "pkdump-nessie-registry-check@${INSTANCE}."{service,timer} \
           "pkdump-value-snapshots@${INSTANCE}."{service,timer} \
           "pkdump-ship@${INSTANCE}."{service,timer} \
           "pkdump-heartbeat@${INSTANCE}."{service,timer}; do

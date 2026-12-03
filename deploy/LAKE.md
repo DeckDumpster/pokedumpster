@@ -1401,7 +1401,7 @@ needs no access to it beyond put/get/list/delete under that prefix.
 The bucket, its write credential and the URL come from `infra/` (Terraform);
 `bash deploy/nessie-backup-config.sh <instance>` writes them into `lake.env`.
 Enable: `systemctl --user enable --now pkdump-nessie-backup@prod.timer
-pkdump-nessie-backup-check@prod.timer`.
+pkdump-nessie-backup-check@prod.timer pkdump-nessie-registry-check@prod.timer`.
 
 **The backup bucket may be in another AWS account** (pokedumpster's is in the CI account,
 sp-77eatm). Then `lake.env` also names `PKDUMP_NESSIE_BACKUP_CREDENTIALS_FILE` (a
@@ -1422,7 +1422,13 @@ the lake's and never see the backup credential. Nothing else sourcing `lake.env`
 the backup timer is dead) re-downloads the newest export, checks size, SHA-256 and
 zip CRCs against the manifest and the age against 26h. Exit 3 = stale or no
 backup, 4 = newest backup does not verify, anything else = could not ask; all
-page. `tests/lake/nessie_backup_test.py` seeds each of those (positive controls).
+page. `crates/pkdump-lakejobs/tests/nessie_backup_wrapper.rs` holds the wrapper's exit
+status to the backup verdict alone.
+
+A stale saved ghcr.io login is a *different* failure with its own unit,
+`pkdump-nessie-registry-check@` (daily; `nessie-backup.sh <instance> registry-login`,
+which needs no lake.env, backup URL or image). It fails only for a login ghcr.io
+refuses. Only the operator clears it: `podman logout ghcr.io` on the host.
 
 ### Restore drill
 

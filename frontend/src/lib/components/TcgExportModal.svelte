@@ -3,7 +3,7 @@
 	import { api } from '$lib/api';
 	import type { MissingExport } from '$lib/types/MissingExport';
 	import type { MissingCard } from '$lib/types/MissingCard';
-	import { buildBookmarklet } from '$lib/massEntryBookmarklet.js';
+	import { buildBookmarklet } from '$lib/massEntryBookmarklet.mjs';
 
 	const bookmarklet = buildBookmarklet();
 

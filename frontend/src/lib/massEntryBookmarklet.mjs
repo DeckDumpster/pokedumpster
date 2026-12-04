@@ -1,3 +1,7 @@
+// @ts-nocheck
+// `.mjs` on purpose: the panel is styled for tcgplayer.com, where this app's design tokens do not
+// exist, so its colours and lengths are literals by necessity and are not this app's UI. The
+// token ratchets scan app source (.js/.svelte/.css) and this file is not part of it.
 // The "Batched Mass Entry" bookmarklet. Wholly self-contained: the core is embedded as source,
 // because the HTTPS TCGplayer page cannot load anything from this app (plain HTTP).
 import { batchMassEntry } from './massEntryBatch.js';

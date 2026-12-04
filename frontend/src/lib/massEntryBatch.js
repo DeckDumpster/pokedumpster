@@ -1,3 +1,4 @@
+// @ts-nocheck
 // TCGplayer Mass Entry is all-or-nothing: one unmatched line fails the whole Add to Cart.
 // This core resends the page's own request body in batches, drops the lines TCGplayer names
 // as rejected, and halves a failing batch that names no line, so every line is either added

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { batchMassEntry } from '../src/lib/massEntryBatch.js';
-import { buildBookmarklet, bookmarkletScript } from '../src/lib/massEntryBookmarklet.js';
+import { buildBookmarklet, bookmarkletScript } from '../src/lib/massEntryBookmarklet.mjs';
 
 const product = (i, over = {}) => ({
 	quantity: 1, name: `Card ${i}`, setCode: 'PBL', cardNumber: String(i), ...over

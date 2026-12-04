@@ -226,6 +226,10 @@
 					</a>
 				</div>
 				<p class="muted small">
+					Drag <a class="link" href={bookmarklet}>Batched Mass Entry</a> to your bookmarks bar. Run it
+					on Mass Entry before Add to Cart, and run Cart Optimizer in the cart afterwards.
+				</p>
+				<p class="muted small">
 					Paste the list into Mass Entry, then pick the printing (holo / reverse / normal)
 					during cart review.
 				</p>

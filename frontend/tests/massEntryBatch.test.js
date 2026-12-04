@@ -110,3 +110,60 @@ test('the bookmarklet is a javascript: URL whose script compiles and installs it
 	assert.ok(ctx.__pdMassEntry);
 	assert.notEqual(XMLHttpRequest.prototype.send, undefined);
 });
+
+test('the modal offers the bookmarklet the builder makes', async () => {
+	const { readFileSync } = await import('node:fs');
+	const src = readFileSync(new URL('../src/lib/components/TcgExportModal.svelte', import.meta.url), 'utf8');
+	assert.match(src, /buildBookmarklet\(\)/);
+	assert.match(src, /href=\{bookmarklet\}/);
+});
+
+test('the bookmarklet holds the page request, posts batches with its headers, and reports in the panel', async () => {
+	const posts = [];
+	const nodes = [];
+	const el = (tag) => {
+		const n = { tag, style: {}, children: [], textContent: '', appendChild(c) { this.children.push(c); } };
+		nodes.push(n);
+		return n;
+	};
+	const sent = [];
+	function XMLHttpRequest() { this.headers = []; }
+	XMLHttpRequest.prototype = {
+		open(m, u) { this.url = u; },
+		setRequestHeader(k, v) { this.headers.push([k, v]); },
+		send(body) {
+			const b = JSON.parse(body);
+			sent.push({ x: this, body: b });
+			const bad = b.products.some((p) => p.name === 'Fake');
+			this.responseText = JSON.stringify(
+				bad
+					? { results: [{ success: false, errors: [{ code: 'CAPI-9', inputErrors: [{ errorType: 'InvalidProduct', error: 'Fake [PBL]', entry: '1 Fake [PBL]' }] }] }] }
+					: { results: [{ success: true, cartKey: 'k1' }] }
+			);
+			this.status = 200;
+			Promise.resolve().then(() => this.onload());
+		}
+	};
+	const ctx = { XMLHttpRequest, document: { createElement: el, body: el('body') }, location: {}, setTimeout() {} };
+	ctx.window = ctx;
+	vm.runInNewContext(bookmarkletScript(), ctx);
+	const page = new XMLHttpRequest();
+	page.open('POST', 'https://mpgateway.tcgplayer.com/v1/cart/massentry/addtocartandretrieve?mpfev=5800');
+	page.setRequestHeader('x-t', 'abc');
+	page.withCredentials = true;
+	const body = template([{ quantity: 1, name: 'Real', setCode: 'PBL' }, { quantity: 1, name: 'Fake', setCode: 'PBL' }]);
+	page.send(JSON.stringify(body));
+	assert.ok(sent.every((s) => s.x !== page), 'the page request is held, not sent');
+	for (let i = 0; i < 50; i++) await Promise.resolve();
+	assert.ok(sent.length >= 2);
+	for (const s of sent) {
+		assert.notEqual(s.x, page);
+		assert.deepEqual(s.x.headers, [['x-t', 'abc']]);
+		assert.equal(s.x.withCredentials, true);
+	}
+	const text = nodes.filter((n) => n.textContent).map((n) => n.textContent).join('|');
+	assert.match(text, /1 of 2 added; 1 rejected/);
+	assert.match(text, /InvalidProduct/);
+	assert.ok(nodes.some((n) => n.tag === 'a' && n.href === 'https://www.tcgplayer.com/cart'));
+	assert.ok(nodes.some((n) => n.tag === 'button'));
+});

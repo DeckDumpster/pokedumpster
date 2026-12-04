@@ -22,8 +22,9 @@ export async function batchMassEntry(template, post, opts) {
 	let requests = 0;
 	let cartKey = template.cartKey;
 
-	// The line as the user typed it: how TCGplayer echoes it in `inputErrors[].entry`.
-	// Two shapes are accepted, ours (`1 Name - 25 [SET]`) and the bare one (`1 Name [SET] 25`).
+	// How TCGplayer echoes a line in `inputErrors[].entry`. The page echoes the line it was given, which is our `mass_entry_line` (`1 Name - 25 [SET]`).
+	// Two shapes are accepted, ours (`1 Name - 25 [SET]`) and the bare one (`1 Name [SET] 25`);
+	// anything else names no line and falls back to halving, which still rejects it, with the code.
 	const entryTexts = (p) => {
 		const head = `${p.quantity} ${p.name}`;
 		const set = p.setCode ? ` [${p.setCode}]` : '';

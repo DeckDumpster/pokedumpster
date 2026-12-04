@@ -17,13 +17,26 @@ test('apostrophe, ampersand and accents round-trip through c', () => {
 	assert.deepEqual(c.split('||'), lines);
 });
 
-const pathAndQuery = (u) => u.slice('https://www.tcgplayer.com'.length);
+// What the browser sends: Node's WHATWG serialisation, which writes ' as %27.
+const sentBytes = (u) => {
+	const p = new URL(u);
+	return Buffer.byteLength(p.pathname + p.search);
+};
 
 test('a long list splits into in-order links that each fit 8192 bytes and together hold every line', () => {
 	const lines = Array.from({ length: 575 }, (_, i) => `1 Charizard ex's #${i} - ${i}/197 [OBF]`);
 	const urls = massEntryUrls(lines);
 	assert.ok(urls.length > 1);
-	for (const u of urls) assert.ok(pathAndQuery(u).length <= 8192);
+	for (const u of urls) assert.ok(sentBytes(u) <= 8192);
+	const back = urls.flatMap((u) => new URL(u).searchParams.get('c').split('||'));
+	assert.deepEqual(back, lines);
+});
+
+test('apostrophe-heavy names fill several parts, each within 8192 bytes as sent, in order', () => {
+	const lines = Array.from({ length: 800 }, (_, i) => `1 N's Zoroark ex's Boss's Orders ${i} [PAL]`);
+	const urls = massEntryUrls(lines);
+	assert.ok(urls.length > 2);
+	for (const u of urls) assert.ok(sentBytes(u) <= 8192, `${sentBytes(u)} bytes`);
 	const back = urls.flatMap((u) => new URL(u).searchParams.get('c').split('||'));
 	assert.deepEqual(back, lines);
 });

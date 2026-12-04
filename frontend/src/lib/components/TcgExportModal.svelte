@@ -3,6 +3,7 @@
 	import { api } from '$lib/api';
 	import type { MissingExport } from '$lib/types/MissingExport';
 	import type { MissingCard } from '$lib/types/MissingCard';
+	import { massEntryUrls } from '$lib/massEntryUrl.js';
 	import { buildBookmarklet } from '$lib/massEntryBookmarklet.mjs';
 
 	const bookmarklet = buildBookmarklet();
@@ -24,7 +25,6 @@
 	let scope = $state<'base' | 'master'>('base');
 	/** card_ids of secret rares the user has ticked (default: none). */
 	let confirmedSecrets = $state<Set<string>>(new Set());
-	let copied = $state(false);
 
 	onMount(async () => {
 		try {
@@ -57,12 +57,11 @@
 				)
 			: []
 	);
-	const lines = $derived(
-		selected
-			.map((c) => c.mass_entry_line)
-			.filter((l): l is string => l != null)
-			.join('\n')
+	const lineList = $derived(
+		selected.map((c) => c.mass_entry_line).filter((l): l is string => l != null)
 	);
+	const lines = $derived(lineList.join('\n'));
+	const massEntryHrefs = $derived(massEntryUrls(lineList));
 	/** Selected cards we can't build a line for (set has no TCGplayer code). */
 	const unmappable = $derived(selected.filter((c) => c.mass_entry_line == null));
 	const lineCount = $derived(selected.length - unmappable.length);
@@ -81,46 +80,6 @@
 		confirmedSecrets = allSecretsChecked()
 			? new Set()
 			: new Set(secretCards.map((c) => c.card_id));
-	}
-
-	let copyTimer: ReturnType<typeof setTimeout> | undefined;
-
-	// navigator.clipboard only exists in a secure context (HTTPS/localhost).
-	// The app is reached over WireGuard at an HTTP IP, so fall back to
-	// selecting the textarea + execCommand, and finally to just selecting it
-	// so the user can Ctrl+C.
-	function legacyCopy(text: string): boolean {
-		const ta = document.getElementById('tcg-lines');
-		if (!(ta instanceof HTMLTextAreaElement)) return false;
-		ta.focus();
-		ta.select();
-		try {
-			return document.execCommand('copy');
-		} catch {
-			return false;
-		}
-	}
-
-	async function copy() {
-		if (!lines) return;
-		let ok = false;
-		try {
-			if (navigator.clipboard?.writeText) {
-				await navigator.clipboard.writeText(lines);
-				ok = true;
-			}
-		} catch {
-			// secure-context API present but blocked — fall through.
-		}
-		if (!ok) ok = legacyCopy(lines);
-		if (ok) {
-			copied = true;
-			clearTimeout(copyTimer);
-			copyTimer = setTimeout(() => (copied = false), 1600);
-		} else {
-			// Last resort: leave the text selected so the user can copy manually.
-			legacyCopy(lines);
-		}
 	}
 </script>
 
@@ -213,24 +172,35 @@
 				></textarea>
 
 				<div class="actions">
-					<button class="primary" onclick={copy} disabled={!lines}>
-						{copied ? 'Copied!' : 'Copy to clipboard'}
-					</button>
-					<a
-						class="link"
-						href="https://www.tcgplayer.com/massentry"
-						target="_blank"
-						rel="noopener"
-					>
-						Open TCGplayer Mass Entry ↗
-					</a>
+					{#if massEntryHrefs.length <= 1}
+						<a
+							class="primary"
+							class:disabled={!lines}
+							href={lines ? massEntryHrefs[0] : undefined}
+							aria-disabled={!lines}
+							target="_blank"
+							rel="noopener"
+						>
+							Open TCGplayer Mass Entry ↗
+						</a>
+					{:else}
+						<p class="muted small">
+							TCGplayer accepts about 160 cards per link, so this list is split into
+							{massEntryHrefs.length} links. Open them one after another into the same cart.
+						</p>
+						{#each massEntryHrefs as href, i (i)}
+							<a class="primary" {href} target="_blank" rel="noopener">
+								Open Mass Entry part {i + 1} of {massEntryHrefs.length} ↗
+							</a>
+						{/each}
+					{/if}
 				</div>
 				<p class="muted small">
 					Drag <a class="link" href={bookmarklet}>Batched Mass Entry</a> to your bookmarks bar. Run it
 					on Mass Entry before Add to Cart, and run Cart Optimizer in the cart afterwards.
 				</p>
 				<p class="muted small">
-					Paste the list into Mass Entry, then pick the printing (holo / reverse / normal)
+					Mass Entry opens with this list filled in; pick the printing (holo / reverse / normal)
 					during cart review.
 				</p>
 			{/if}
@@ -387,7 +357,11 @@
 		padding: 0.5rem 0.95rem;
 		cursor: pointer;
 	}
-	.primary:disabled {
+	.primary {
+		text-decoration: none;
+	}
+	.primary.disabled {
+		pointer-events: none;
 		background: var(--color-neutral-surface);
 		color: var(--color-text-subtle);
 		cursor: not-allowed;

@@ -65,6 +65,16 @@ check grep -q 'stub says no' "$tmp/err"
 run_step 502
 check test "$rc" != 0
 check test "$(grep -c . "$tmp/log")" = 4
+check grep -q 'commit status gate failed: HTTP 502 after 4 attempt' "$tmp/err"
+check test "$(grep -c '"context":"test"' "$tmp/log")" = 0
+
+# a connection that cannot be made is the timeout branch: retried, then named
+run_step 201
+rm -f "$tmp/log"
+rc=0; env GITHUB_API_URL="http://127.0.0.1:1" GH_TOKEN=t SHA=abc STATE=success RUN_URL=http://x \
+  STATUS_RETRY_SLEEP=0 bash "$step" >"$tmp/out" 2>"$tmp/err" || rc=$?
+check test "$rc" != 0
+check grep -q 'HTTP 000, attempt 3/4; retrying' "$tmp/err"
 
 [ "$fail" = 0 ] && echo "ok: commit statuses retry a transient 5xx, not a 403"
 exit "$fail"

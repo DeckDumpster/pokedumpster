@@ -307,10 +307,11 @@ jobs:
         # to be reported was the one whose reporting failed. curl is already a
         # required dependency.
         #
-        # --fail-with-body so an HTTP error is an error here and not a silent
-        # 200-shaped success; without it a 403 from a read-only token would
-        # print a JSON error and exit 0, which is precisely the failure mode
-        # this whole step exists to prevent.
+        # The status code is read with `-w '%{http_code}'` and classified below,
+        # NOT with --fail-with-body: that flag makes curl exit 22 on the first 5xx
+        # and leaves no way to retry only the transient ones. Do not restore it.
+        # An error is still an error: anything not 2xx fails the step and prints
+        # GitHub's body, so a 403 from a read-only token cannot read as success.
         #
         # Each POST is retried on a transient failure (a timeout or a 500, 502,
         # 503, 504) because one such answer from GitHub, after a green suite, used

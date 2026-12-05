@@ -11,7 +11,7 @@ bucket; they share nothing else.
 |---|---|---|
 | prefixes | `raw/`, `lake/` | `tenant/` |
 | keyed by | nothing tenant-shaped, ever | always `database_id` |
-| retention | **indefinite**, deliberately unmanaged | **90 days**, lifecycle-enforced |
+| retention | **indefinite**, deliberately unmanaged | as long as the tenant exists; **purge** removes it. Only prior object versions expire (90 days) |
 | credentials | reach `raw/` + `lake/`, denied `tenant/` | reach `tenant/`, denied the rest |
 | format | Iceberg tables via Nessie | plain partitioned Parquet |
 | deletion | n/a — nothing here is anybody's | a prefix drop |
@@ -66,17 +66,25 @@ recover the partition values from the path without a side table.
 
 ---
 
-## 2. Retention is 90 days, and it is a product limit
+## 2. A live tenant's data does not expire; purging the tenant removes it
 
-The catalog's indefinite retention is justified by "we may need to rebuild
-any historical price". **No equivalent argument covers holdings.** Two
-consequences follow, and both are wanted:
+Ruled 2026-12-05: "expiry should not apply to non-deleted tenants". The first
+design expired every current object under `tenant/` after 90 days, and it did
+exactly that to a live collection: holdings shipped on 2026-08-26 vanished on
+2026-11-26, and every nightly valuation after that read 713 cards and no sealed
+lots while reporting success.
 
-- **90 days IS the backfill window.** A price correction reaches the last 90
-  days and no further.
-- **A missed deletion has a bounded blast radius.** Anything not explicitly
-  deleted ages out within 90 days regardless — which is what makes 90 days
-  safer than "indefinite, with a delete button".
+- **Nothing expires a current object under `tenant/`.** Holdings and valuations
+  stay for as long as the tenant exists, and a detached tenant keeps them too,
+  because reattaching makes it live again.
+- **Purge is what removes them.** `pkdump tenant purge <id> --yes` first empties
+  `tenant/database_id=<id>/` and tombstones the tenant's key, proves both the way
+  `pkdump-erase` does, and only then removes the collection database. If it cannot
+  prove it, it exits non-zero naming the step and `pkdump-erase delete --tenant
+  <id> --yes`, which finishes it; re-run the purge afterwards.
+- **A missed deletion is still bounded**, by the tombstone (nothing derives the
+  key again) and by `NoncurrentVersionExpiration`: the prior versions a delete
+  leaves behind age out after 90 days with no further hand step.
 
 It is enforced by an S3 lifecycle rule
 ([`policies/tenant-zone/lifecycle.json`](policies/tenant-zone/lifecycle.json)),
@@ -85,9 +93,8 @@ applied and then read back by `setup-tenant-zone.sh`. Not documented —
 rule" and "I could not read the rule" are opposite facts and get different
 exits, because the repair for one is to apply a rule the other already has.
 
-Retention is measured on **object age**, not on `as_of`. So a tenant whose
-state is still current has to be re-materialised inside the window or they
-age out of the zone. That is a constraint the shipper inherits, and it is
+Nothing is measured on object age any more, so a tenant whose state is current
+is never re-materialised to stay in the zone. That is a constraint the shipper inherits, and it is
 stated here because this is what makes it true.
 
 The shipper meets it itself (sp-jsouzc): before each night's shipment
@@ -159,7 +166,7 @@ else here. Nothing holds a long-lived key.
 ## 4. Running it
 
 ```bash
-# Apply the 90-day retention, then verify what actually landed.
+# Apply the lifecycle rule, then verify what actually landed.
 # --profile names the identity; §4a says which one it has to be, and why it
 # is neither of the two zone credentials.
 bash deploy/setup-tenant-zone.sh --apply --profile pkdump
@@ -191,7 +198,7 @@ and they are the wrong one *by design*:
 > Both `catalog-credentials.json` and `tenant-credentials.json` **explicitly
 > deny** `s3:PutLifecycleConfiguration`. Retention is not theirs to widen — a
 > zone credential that could rewrite the rule bounding its own blast radius
-> would make the 90-day limit advisory. So the identity that applies retention
+> would make the rule advisory. So the identity that applies retention
 > is deliberately a *third* one, and on 2026-08-26 it did not exist on the box:
 > the permission was granted to `role/pokedump-data`, which is what
 > `AWS_PROFILE=pkdump` assumes.
@@ -251,7 +258,7 @@ it somewhere unintended is a stop:
   irreplaceable data in the system
 - a rule reaching `raw/` or `lake/`, or one with no prefix at all → stops.
   A whole-bucket expiry would quietly start deleting the catalog
-- 90 changed to anything else → stops
+- a rule that expires current `tenant/` objects, at any age → exit 1
 
 ---
 
@@ -268,7 +275,7 @@ than trustable.
 | § | claim |
 |---|---|
 | §1/§1b | retention applied by the real script; it refuses an unnamed bucket and the backup bucket |
-| §2 | the retention check goes **red** and the **exit code is asserted**: whole-bucket rule, 365 days and a second rule reaching `raw/` each give 1; the rule deleted gives 3 — then green again |
+| §2 | the retention check goes **red** and the **exit code is asserted**: whole-bucket rule, a 90- or 365-day expiry of current `tenant/` objects and a second rule reaching `raw/` each give 1; the rule deleted gives 3 — then green again |
 | §2b | the same **correct** rule read by a real credential MinIO really denies gives **4, not 3**, names `s3:GetLifecycleConfiguration`, and never renders the ABSENT verdict — then the rule it could not see is confirmed still applied |
 | §3/§4 | the two identities carry the rendered documents, and each **can** reach its own zone (so a denial below is a denial, not an absence) |
 | §5 | **the boundary, both directions** — catalog cannot read/list/write `tenant/`; tenant cannot read/list/write `raw/` or `lake/` |
@@ -290,7 +297,7 @@ tier is where a **real** credential is **really** denied by MinIO; this is where
 the mapping from what the CLI said to which of the three answers it is has been
 seen red for every case.
 
-§8 exists because the prefixes and the retention live in three places that
+§8 exists because the prefixes live in three places that
 **cannot** share code — Rust (the shipper reads them at runtime), the policy
 documents (AWS reads them) and the bash script. A prefix changed in one and
 not the others does not fail loudly; it silently widens a policy.

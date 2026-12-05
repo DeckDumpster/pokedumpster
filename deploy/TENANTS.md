@@ -835,7 +835,7 @@ Cloudflare Access (Ryan), then purge the database if they want hard deletion:
 ```bash
 pkdump tenant detach <handle> --yes
 # Ryan: remove from Cloudflare Access policy
-pkdump tenant purge <database-id> --yes   # irreversible; keeps S3 until retention expires
+pkdump tenant purge <database-id> --yes   # irreversible; removes the tenant-zone data and tombstones the key first; the Litestream replica stays until its bucket retention expires
 ```
 
 `detach` releases the handle for reuse but keeps the database and its S3

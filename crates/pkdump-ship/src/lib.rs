@@ -166,3 +166,52 @@ pub fn tenant_key(
 ) -> dumpster_kit_keys::Result<TenantKey> {
     dumpster_kit_keys::tenant_key(&pkdump_site::key_env(), registry, database_id)
 }
+
+/// Nights of margin a holding keeps before the zone's expiry could take it: a refresh that
+/// fails for a month still leaves the zone whole.
+pub const REFRESH_MARGIN_DAYS: u32 = 30;
+
+/// A holding whose newest event in the zone is older than this is re-emitted. Derived from the
+/// zone's own retention, never spelled as a second number (sp-jsouzc).
+pub const REFRESH_AGE_DAYS: u32 = dumpster_kit_lake::tenant::RETENTION_DAYS - REFRESH_MARGIN_DAYS;
+
+/// What the refresh did for one tenant.
+#[derive(Debug)]
+pub struct Refreshed {
+    pub database_id: String,
+    pub handle: String,
+    /// Holdings re-emitted into the outbox, or why the tenant could not be refreshed.
+    pub events: Result<usize, String>,
+}
+
+/// Re-emit, for each tenant, every holding whose newest event is older than
+/// [`REFRESH_AGE_DAYS`] as of `now`. The events are ordinary outbox rows, so the shipment that
+/// follows carries them into the zone that same night.
+///
+/// A tenant with no database on this box is skipped silently here — the shipper names it.
+pub fn refresh_all(
+    tenants: &[pkdump_db::tenants::Tenant],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<Refreshed> {
+    const FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.3fZ";
+    let scope = pkdump_db::outbox::Scope::Stale {
+        before: (now - chrono::Duration::days(REFRESH_AGE_DAYS.into()))
+            .format(FORMAT)
+            .to_string(),
+        at: now.format(FORMAT).to_string(),
+    };
+    tenants
+        .iter()
+        .filter(|t| t.path.exists())
+        .map(|t| Refreshed {
+            database_id: t.user.database_id.clone(),
+            handle: t.user.handle.clone(),
+            events: (|| {
+                let mut conn = pkdump_db::open_user(&t.path).map_err(|e| e.to_string())?;
+                pkdump_db::outbox::emit(&mut conn, &scope, false)
+                    .map(|e| e.events)
+                    .map_err(|e| e.to_string())
+            })(),
+        })
+        .collect()
+}

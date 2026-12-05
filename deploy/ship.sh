@@ -222,7 +222,7 @@ case "$RC" in
     ;;
 2)
     # Named, so the journal line says WHO rather than "some".
-    SKIPPED="$(printf '%s\n' "$OUT" | sed -n 's/^ *skipped \([^:]*\):.*/\1/p' | paste -sd' ' -)"
+    SKIPPED="$(printf '%s\n' "$OUT" | sed -n 's/^ *skipped \([^:]*\): *\(.*\)$/\1 (\2)/p' | paste -sd';' - | sed 's/;/; /g')"
     echo "ship: PARTIAL — tenants skipped: ${SKIPPED:-unknown} (${INSTANCE})" >&2
     "${SCRIPT_DIR}/alert.sh" "PokeDumpster shipping PARTIAL (${INSTANCE})" \
         "Skipped: ${SKIPPED:-unknown}. Everyone else shipped; see journalctl --user -u pkdump-ship@${INSTANCE}.service" ||
@@ -297,7 +297,7 @@ case "$RB_RC" in
     echo "ship: READ BACK — every registered tenant's zone_holdings is current (${INSTANCE})"
     ;;
 2)
-    RB_SKIPPED="$(printf '%s\n' "$RB_OUT" | sed -n 's/^ *skipped \([^:]*\):.*/\1/p' | paste -sd' ' -)"
+    RB_SKIPPED="$(printf '%s\n' "$RB_OUT" | sed -n 's/^ *skipped \([^:]*\): *\(.*\)$/\1 (\2)/p' | paste -sd';' - | sed 's/;/; /g')"
     echo "ship: READ BACK PARTIAL — tenants skipped: ${RB_SKIPPED:-unknown} (${INSTANCE})" >&2
     "${SCRIPT_DIR}/alert.sh" "PokeDumpster zone read-back PARTIAL (${INSTANCE})" \
         "Skipped: ${RB_SKIPPED:-unknown}. Those tenants get no value snapshot tonight; see journalctl --user -u pkdump-ship@${INSTANCE}.service" ||

@@ -1495,6 +1495,24 @@ check "teardown disables the timer" "1" \
 # passed through, named and warned about; 1 is a failure; 0 is quiet" is
 # behaviour, not a grep.
 
+# A recording stand-in for curl (sp-an3tnn): one file per push, so the checks
+# below can count what reached the pager. Only reached when a Pushover channel
+# is configured, which no other check in this file does.
+fake_curl() { # fake_curl <bindir>
+	cat > "$1/curl" <<'CURLEOF'
+#!/usr/bin/env bash
+n=$(($(find "$SINK_DIR" -type f | wc -l) + 1))
+printf '%s\n' "$@" > "$SINK_DIR/$n"
+CURLEOF
+	chmod +x "$1/curl"
+}
+alert_sink() { # alert_sink <name>  -> exports a fresh sink + suppression state
+	export SINK_DIR="${WORK}/sink-$1" PKDUMP_ALERT_STATE_DIR="${WORK}/alertstate-$1"
+	rm -rf "$SINK_DIR" "$PKDUMP_ALERT_STATE_DIR"
+	mkdir -p "$SINK_DIR"
+}
+sink_pushes() { find "$SINK_DIR" -type f | wc -l | tr -d ' '; }
+
 VS_HOME="${WORK}/vshome"
 mkdir -p "${VS_HOME}/.config/pkdump" "${WORK}/vsbin"
 printf 'PKDUMP_LAKE_S3_BUCKET=pdtest\nPKDUMP_LAKE_S3_REGION=us-west-2\n' \
@@ -1510,7 +1528,7 @@ case "$1 $2" in
 esac
 if [ "$1" = run ]; then
 	[ -n "${PKDUMP_TEST_VS_LOG:-}" ] && echo "JOB: $*" >> "$PKDUMP_TEST_VS_LOG"
-	printf '==> 2026-08-11: 1 tenant(s) snapshotted, 1 skipped\n    skipped ghost: no database at /data/tenants/01J.sqlite\n'
+	printf '==> 2026-08-11: 1 tenant(s) snapshotted, 1 skipped\n    skipped ghost: %s\n' "${PKDUMP_TEST_REASON:-no database at /data/tenants/01J.sqlite}"
 	exit "${PKDUMP_TEST_JOB_RC:-0}"
 fi
 exit 0
@@ -1542,6 +1560,22 @@ check "and names the tenant it skipped" "1" \
 # no Pushover channel is configured here, which is every test instance.
 check "an undeliverable warning is not a failure" "1" \
 	"$(printf '%s' "$VS_PARTIAL" | grep -c 'the PARTIAL warning reached nobody' || true)"
+
+# sp-an3tnn: the page carries the REASON, so a changed reason is not
+# suppressed as the standing skip it hides behind.
+fake_curl "${WORK}/vsbin"
+(
+	export PUSHOVER_TOKEN=t PUSHOVER_USER=u PUSHOVER_API_URL=http://sink.invalid/p
+	alert_sink vs
+	PKDUMP_TEST_REASON="no key state is registered" run_vs 2 >/dev/null
+	check "value snapshots: the first PARTIAL pages" "1" "$(sink_pushes)"
+	PKDUMP_TEST_REASON="no key state is registered" run_vs 2 >/dev/null
+	check "…the same id with the same reason stays suppressed" "1" "$(sink_pushes)"
+	PKDUMP_TEST_REASON="database is locked" run_vs 2 >/dev/null
+	check "…the same id with a NEW reason pages again" "2" "$(sink_pushes)"
+	check "…and the page names the reason" "1" \
+		"$(grep -l 'ghost (database is locked)' "$SINK_DIR"/* | wc -l | tr -d ' ')"
+)
 
 VS_FAILED="$(run_vs 1)"
 check "a run that never started exits 1" "1" "$(printf '%s' "$VS_FAILED" | grep -c 'RC=1$' || true)"
@@ -2760,14 +2794,14 @@ if [ "$1" = run ]; then
 	printf 'FAKE %s ARGV %s\n' "$SUB" "$*"
 	if [ "$SUB" = holdings ]; then
 		case "${PKDUMP_TEST_READBACK_RC:-0}" in
-		2) printf '    skipped 01J0000000000000000000000B: no database at /data/tenants\n' ;;
+		2) printf '    skipped 01J0000000000000000000000B: %s\n' "${PKDUMP_TEST_REASON:-no database at /data/tenants}" ;;
 		4) printf '    skipped 01J0000000000000000000000A: VANISHED 01J0000000000000000000000A: 3 card(s) and 2 sealed lot(s) staged by the previous read are gone. Repair with: pkdump outbox emit --all --tenant alice\n' ;;
 		esac
 		exit "${PKDUMP_TEST_READBACK_RC:-0}"
 	fi
 	printf '==> shipping 2 tenant(s)\n'
 	case "${PKDUMP_TEST_JOB_RC:-0}" in
-	2) printf '    skipped 01J0000000000000000000000B: no key state is registered\n' ;;
+	2) printf '    skipped 01J0000000000000000000000B: %s\n' "${PKDUMP_TEST_REASON:-no key state is registered}" ;;
 	3) printf '    !! SEQUENCE GAP alice (01J0000000000000000000000A): seq 3..4 — 2 event(s) LOST\n' ;;
 	esac
 	exit "${PKDUMP_TEST_JOB_RC:-0}"
@@ -2809,6 +2843,29 @@ check "…and is alarmed as a GAP, naming the range" "1" \
 	"$(printf '%s' "$SH_GAP" | grep -c 'ship: SEQUENCE GAP.*seq 3\.\.4' || true)"
 check "…and not as a partial run" "0" \
 	"$(printf '%s' "$SH_GAP" | grep -c 'PARTIAL' || true)"
+
+# sp-an3tnn: both halves' PARTIAL pages carry the reason too.
+fake_curl "${WORK}/shbin"
+(
+	export PUSHOVER_TOKEN=t PUSHOVER_USER=u PUSHOVER_API_URL=http://sink.invalid/p
+	alert_sink ship
+	PKDUMP_TEST_JOB_RC=2 PKDUMP_TEST_REASON="no key state is registered" run_ship >/dev/null
+	check "shipping: the first PARTIAL pages" "1" "$(sink_pushes)"
+	PKDUMP_TEST_JOB_RC=2 PKDUMP_TEST_REASON="no key state is registered" run_ship >/dev/null
+	check "shipping: same id, same reason stays suppressed" "1" "$(sink_pushes)"
+	PKDUMP_TEST_JOB_RC=2 PKDUMP_TEST_REASON="database is locked" run_ship >/dev/null
+	check "shipping: same id, NEW reason pages again" "2" "$(sink_pushes)"
+	check "shipping: the page names the reason" "1" \
+		"$(grep -l '000B (database is locked)' "$SINK_DIR"/* | wc -l | tr -d ' ')"
+
+	alert_sink rb
+	PKDUMP_TEST_READBACK_RC=2 PKDUMP_TEST_REASON="no key state is registered" run_ship >/dev/null
+	check "read-back: the first PARTIAL pages" "1" "$(sink_pushes)"
+	PKDUMP_TEST_READBACK_RC=2 PKDUMP_TEST_REASON="no key state is registered" run_ship >/dev/null
+	check "read-back: same id, same reason stays suppressed" "1" "$(sink_pushes)"
+	PKDUMP_TEST_READBACK_RC=2 PKDUMP_TEST_REASON="database is locked" run_ship >/dev/null
+	check "read-back: same id, NEW reason pages again" "2" "$(sink_pushes)"
+)
 
 SH_FAILED="$(PKDUMP_TEST_JOB_RC=1 run_ship)"
 check "a failed run exits 1" "1" "$(printf '%s' "$SH_FAILED" | grep -c 'RC=1$' || true)"

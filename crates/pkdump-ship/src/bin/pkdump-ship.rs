@@ -315,9 +315,10 @@ fn do_holdings(a: &ScopeArgs) -> anyhow::Result<i32> {
     let _ = std::io::stdout().flush();
 
     let mut skipped = Vec::new();
+    let mut vanished = 0usize;
     for tenant in &tenants {
         let id = &tenant.user.database_id;
-        match materialize_one(source.as_ref(), &config, &registry, tenant, &read_at) {
+        match pkdump_ship::read_back_one(source.as_ref(), &config, &registry, tenant, &read_at) {
             Ok(Some(holdings)) => println!(
                 "    {} ({}): {} card(s) + {} sealed lot(s) from {} part(s) over {} \
                  partition(s), through seq {}",
@@ -337,6 +338,9 @@ fn do_holdings(a: &ScopeArgs) -> anyhow::Result<i32> {
             ),
             Err(e) => {
                 let why = e.to_string();
+                if e.downcast_ref::<pkdump_ship::VanishedHoldings>().is_some() {
+                    vanished += 1;
+                }
                 println!(
                     "    skipped {id}: {}",
                     why.lines().next().unwrap_or(why.as_str())
@@ -348,6 +352,7 @@ fn do_holdings(a: &ScopeArgs) -> anyhow::Result<i32> {
     }
 
     println!();
+    let code = pkdump_ship::readback_exit_code(tenants.len(), skipped.len(), vanished);
     if skipped.is_empty() {
         println!(
             "OK — {} tenant(s) materialised from the zone",
@@ -355,63 +360,29 @@ fn do_holdings(a: &ScopeArgs) -> anyhow::Result<i32> {
         );
         return Ok(Outcome::Clean.code());
     }
-    let outcome = if skipped.len() == tenants.len() {
+    if vanished > 0 {
+        eprintln!(
+            "!! VANISHED HOLDINGS — {vanished} tenant(s) refused, left as the previous read \
+             wrote them; {} other skip(s):",
+            skipped.len() - vanished
+        );
+    } else if skipped.len() == tenants.len() {
         eprintln!(
             "FAILED — nothing materialised. Every one of the {} registered tenant(s) was \
              skipped, which is a fault of the run rather than of any tenant:",
             tenants.len()
         );
-        Outcome::Failed
     } else {
         eprintln!(
             "PARTIAL — {} of {} tenant(s) skipped:",
             skipped.len(),
             tenants.len()
         );
-        Outcome::Partial
-    };
+    }
     for (id, why) in &skipped {
         eprintln!("  {id}: {why}");
     }
-    Ok(outcome.code())
-}
-
-/// One tenant. `Ok(None)` is a deliberate revocation, which is not a failure.
-fn materialize_one(
-    source: &dyn dumpster_kit_lake::ObjectSource,
-    config: &dumpster_kit_lake::TenantZoneConfig,
-    registry: &rusqlite::Connection,
-    tenant: &pkdump_db::tenants::Tenant,
-    read_at: &str,
-) -> anyhow::Result<Option<pkdump_ship::ZoneHoldings>> {
-    let id = &tenant.user.database_id;
-    // The key first, before the database is opened — the same order the
-    // shipper uses, and for the same reason: a tenant whose holdings we have
-    // undertaken not to hold is not one to go looking for.
-    let key = match pkdump_ship::tenant_key(registry, id) {
-        Ok(key) => key,
-        Err(e) if e.is_deliberate_revocation() => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    anyhow::ensure!(
-        tenant.path.exists(),
-        "no database at {} for {id}",
-        tenant.path.display()
-    );
-
-    let holdings = pkdump_ship::read(source, config, &key, id)?;
-    // Named, not merely counted (pd-bbv7). A source the zone carries and this
-    // reader has no staging table for is a holding nothing values, every
-    // night, and the operator has to be able to read WHICH from one line.
-    for (table, count) in &holdings.declined {
-        eprintln!(
-            "    {id}: {count} event(s) from `{table}` were not materialised — this reader \
-             has no staging table for it, so nothing values those holdings"
-        );
-    }
-    let conn = pkdump_db::open_user(&tenant.path)?;
-    pkdump_ship::materialize(&conn, &holdings, read_at)?;
-    Ok(Some(holdings))
+    Ok(code)
 }
 
 fn do_decrypt(a: &DecryptArgs) -> anyhow::Result<i32> {

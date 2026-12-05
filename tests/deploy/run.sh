@@ -2873,7 +2873,7 @@ check "a vanished-holdings refusal exits 4" "1" \
 check "…alarmed as VANISHED HOLDINGS, not as a partial read-back" "1" \
 	"$(printf '%s' "$SH_RB_VANISHED" | grep -c 'ship: VANISHED HOLDINGS' || true)"
 check "…naming the repair command" "1" \
-	"$(printf '%s' "$SH_RB_VANISHED" | grep -c 'pkdump outbox emit --all --tenant' || true)"
+	"$(printf '%s' "$SH_RB_VANISHED" | grep -m1 -c 'pkdump outbox emit --all --tenant' || true)"
 SH_RB_VANISHED_GAP="$(PKDUMP_TEST_JOB_RC=3 PKDUMP_TEST_READBACK_RC=4 run_ship)"
 check "a gap still outranks a vanished-holdings refusal" "1" \
 	"$(printf '%s' "$SH_RB_VANISHED_GAP" | grep -c 'RC=3$' || true)"

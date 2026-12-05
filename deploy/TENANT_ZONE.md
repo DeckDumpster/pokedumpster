@@ -365,8 +365,9 @@ never does — reconciling is not the shipper's job.
 
 A **tombstoned** tenant (see [`KEYS.md`](KEYS.md)) is skipped and is *not* an
 anomaly: their key refuses to derive, so nothing of theirs can be written, and
-the run is still clean. A tenant nobody has run `pkdump keys register` for is
-skipped as a **warning** — absence is not permission.
+the run is still clean. A tenant with no key state — one created before
+`pkdump tenant create` began registering it (sp-178ats), and not yet given
+`pkdump keys register` — is skipped as a **warning** — absence is not permission.
 
 ### Scheduling
 

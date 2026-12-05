@@ -307,19 +307,48 @@ jobs:
         # to be reported was the one whose reporting failed. curl is already a
         # required dependency.
         #
-        # --fail-with-body so an HTTP error is an error here and not a silent
-        # 200-shaped success; without it a 403 from a read-only token would
-        # print a JSON error and exit 0, which is precisely the failure mode
-        # this whole step exists to prevent.
+        # The status code is read with `-w '%{http_code}'` and classified below,
+        # NOT with --fail-with-body: that flag makes curl exit 22 on the first 5xx
+        # and leaves no way to retry only the transient ones. Do not restore it.
+        # An error is still an error: anything not 2xx fails the step and prints
+        # GitHub's body, so a 403 from a read-only token cannot read as success.
+        #
+        # Each POST is retried on a transient failure (a timeout or a 500, 502,
+        # 503, 504) because one such answer from GitHub, after a green suite, used
+        # to turn the job red and cost a whole queue batch (deckdumpster run
+        # 47548783681, a 502). Any other non-2xx is GitHub's answer and fails at
+        # once with its body in the log.
+        # tests/ci/spill_input_test.sh runs this text against a stub.
         run: |
+          post_status() {
+            local context="$1" attempt=1 max=4 code body
+            body="$(mktemp)"
+            while :; do
+              code="$(curl -sS -X POST --max-time 20 -o "$body" -w '%{http_code}' \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "${GITHUB_API_URL}/repos/${{ github.repository }}/statuses/${SHA}" \
+                -d "$(printf '{"state":"%s","context":"%s","target_url":"%s","description":"deploy/ci.sh (%s)"}' \
+                      "$STATE" "$context" "$RUN_URL" "${{ github.event_name }}")")" || code=000
+              case "$code" in
+                2??) rm -f "$body"; return 0 ;;
+                000|500|502|503|504)
+                  if [ "$attempt" -lt "$max" ]; then
+                    echo "commit status ${context}: HTTP ${code}, attempt ${attempt}/${max}; retrying" >&2
+                    attempt=$((attempt + 1))
+                    sleep "${STATUS_RETRY_SLEEP:-5}"
+                    continue
+                  fi ;;
+              esac
+              echo "commit status ${context} failed: HTTP ${code} after ${attempt} attempt(s):" >&2
+              cat "$body" >&2
+              rm -f "$body"
+              return 1
+            done
+          }
           for context in gate test; do
-            curl --fail-with-body -sS -X POST \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "${GITHUB_API_URL}/repos/${{ github.repository }}/statuses/${SHA}" \
-              -d "$(printf '{"state":"%s","context":"%s","target_url":"%s","description":"deploy/ci.sh (%s)"}' \
-                    "$STATE" "$context" "$RUN_URL" "${{ github.event_name }}")" >/dev/null
+            post_status "$context" || exit 1
             echo "posted commit status ${STATE} for ${SHA} (context: ${context})"
           done
 

@@ -304,7 +304,7 @@ echo "  alice ${ALICE}: 9 events over two days; bob ${BOB}: 3"
 
 # ---------------------------------------------------------------------------
 log "4. the shipper writes to a real bucket, under the tenant profile"
-ship_job run --data-dir /data >"${WORK}/run1.log" 2>&1 ||
+ship_job run --no-refresh --data-dir /data >"${WORK}/run1.log" 2>&1 ||
 	{
 		cat "${WORK}/run1.log"
 		die "the first run failed"
@@ -413,7 +413,7 @@ podman run --rm --network "$NET" --pull=never \
 	-e PKDUMP_TENANT_AWS_PROFILE=pkdump-tenant-test \
 	-e AWS_ACCESS_KEY_ID="$TEN_AK" -e AWS_SECRET_ACCESS_KEY="$TEN_SK" \
 	-e PKDUMP_SHIP_CRASH_AFTER_PARTS=2 \
-	--entrypoint pkdump-ship "$IMAGE" run --data-dir /data --tenant alice --max-rows 4 \
+	--entrypoint pkdump-ship "$IMAGE" run --no-refresh --data-dir /data --tenant alice --max-rows 4 \
 	>"${WORK}/killed.log" 2>&1 || KILLED_RC=$?
 [[ "$KILLED_RC" -ne 0 ]] || die "the crash seam did not fire — the run exited 0"
 check "the process died rather than finishing" "yes" \
@@ -427,7 +427,7 @@ print(sqlite3.connect(sys.argv[1]).execute('SELECT shipped_thru FROM ownership_o
 check "two more parts landed before the kill" "5" "$AFTER_KILL"
 check "…and the cursor recorded only the first of them" "$((BEFORE_CURSOR + 4))" "$MID_CURSOR"
 
-ship_job run --data-dir /data --max-rows 4 >"${WORK}/resume.log" 2>&1 ||
+ship_job run --no-refresh --data-dir /data --max-rows 4 >"${WORK}/resume.log" 2>&1 ||
 	{
 		cat "${WORK}/resume.log"
 		die "the resumed run failed"
@@ -662,7 +662,7 @@ rows_in() { # rows_in <snapshot> <staging table> -> how many rows it holds
 
 # One tenant, so §7's deliberate gap on alice cannot reach any of this.
 carol_ship() { # carol_ship <log name>
-	ship_job run --data-dir /data --tenant carol >"${WORK}/$1" 2>&1 ||
+	ship_job run --no-refresh --data-dir /data --tenant carol >"${WORK}/$1" 2>&1 ||
 		{
 			cat "${WORK}/$1"
 			die "shipping carol failed ($1)"

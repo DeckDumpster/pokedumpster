@@ -241,8 +241,8 @@ matters.
 **A documented future option:** stored per-tenant random keys, rather than
 derived ones. They are stronger against a master-key-leak threat model — one
 leaked key would stop being every tenant's key. Moving to them costs a
-re-encrypt of at most **90 days** of data, because 90 days is the tenant zone's
-whole retention window. It is a real option with a bounded price, not a regret,
+re-encrypt of the tenant zone's current holdings (nothing expires them since
+sp-yzwkhr, so it is the whole zone rather than a 90-day window). It is a real option with a bounded price, not a regret,
 and it is not this item's work.
 
 **The trade in the current shape, once more:** there is one master key, so

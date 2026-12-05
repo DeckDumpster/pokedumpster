@@ -74,19 +74,9 @@ pub fn purge_tenant(
     database_id: &str,
 ) -> anyhow::Result<pkdump_db::registry::User> {
     use anyhow::bail;
-    use pkdump_db::registry::UserState;
 
     let registry = pkdump_db::registry::open()?;
-    let Some(user) = pkdump_db::registry::find(&registry, database_id)? else {
-        bail!("no user with database id {database_id:?}");
-    };
-    if user.state == UserState::Active {
-        bail!(
-            "user {:?} is still active — `pkdump tenant detach {}` first",
-            user.handle,
-            user.handle
-        );
-    }
+    pkdump_db::tenants::require_purgeable(&registry, database_id)?;
 
     let finish = format!(
         "finish it with `pkdump-erase delete --tenant {database_id} --yes`, then re-run \

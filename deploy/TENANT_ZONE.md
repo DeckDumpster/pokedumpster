@@ -93,11 +93,12 @@ applied and then read back by `setup-tenant-zone.sh`. Not documented —
 rule" and "I could not read the rule" are opposite facts and get different
 exits, because the repair for one is to apply a rule the other already has.
 
-Nothing is measured on object age any more, so a tenant whose state is current
-is never re-materialised to stay in the zone. That is a constraint the shipper inherits, and it is
-stated here because this is what makes it true.
+Nothing in the zone ages out any more (§2), so the re-materialisation below is
+no longer needed to keep a live tenant's holdings. It stays for now and its
+removal is its own item, waiting for the live rule to be changed (the old
+bucket rule still expires current objects until `--apply` has run).
 
-The shipper meets it itself (sp-jsouzc): before each night's shipment
+The shipper still does it (sp-jsouzc): before each night's shipment
 `pkdump-ship run` re-emits, through the outbox, every holding whose newest
 event was written more than `REFRESH_AGE_DAYS` ago (`RETENTION_DAYS` minus 30,
 so 60 today), and prints per tenant how many it refreshed. A holding with a

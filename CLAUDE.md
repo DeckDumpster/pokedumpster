@@ -137,7 +137,7 @@ bash tests/lake/value_snapshots.sh
                                  #   shipped wrapper its timer runs
 bash tests/lake/tenant_zone.sh   # the tenant zone's credential boundary, BOTH
                                  #   directions, seen green AND red — plus the
-                                 #   90-day retention, mechanically
+                                 #   absence of any current-object expiry, mechanically
 bash tests/lake/shipper.sh       # the shipper against a real bucket under the
                                  #   real tenant policy: killed mid-run and
                                  #   resumed, and the catalog role unable to

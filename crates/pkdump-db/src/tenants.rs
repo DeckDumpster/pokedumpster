@@ -332,6 +332,20 @@ pub fn detach(handle: &str) -> Result<Tenant> {
     Tenant::of(registry::detach(&conn, handle)?)
 }
 
+/// The one rule for "may this tenant be purged": registered, and not live. Shared by [`purge`]
+/// and `pkdump-erase`'s zone-first purge, so the two cannot disagree.
+pub fn require_purgeable(conn: &Connection, database_id: &str) -> Result<User> {
+    let user = registry::find(conn, database_id)?
+        .ok_or_else(|| DbError::NotFound(format!("no user with database id {database_id:?}")))?;
+    if user.state == UserState::Active {
+        return Err(DbError::Conflict(format!(
+            "user {:?} is still active — `pkdump tenant detach {}` first",
+            user.handle, user.handle
+        )));
+    }
+    Ok(user)
+}
+
 /// Destroy a detached user's collection: the database file, its WAL
 /// sidecars, its Litestream bookkeeping directory, and the registry row.
 /// Returns the row that was purged.
@@ -353,14 +367,7 @@ pub fn detach(handle: &str) -> Result<Tenant> {
 pub fn purge(database_id: &str) -> Result<User> {
     let path = tenant_db_path_for_id(database_id)?;
     let conn = registry::open()?;
-    let user = registry::find(&conn, database_id)?
-        .ok_or_else(|| DbError::NotFound(format!("no user with database id {database_id:?}")))?;
-    if user.state == UserState::Active {
-        return Err(DbError::Conflict(format!(
-            "user {:?} is still active — `pkdump tenant detach {}` first",
-            user.handle, user.handle
-        )));
-    }
+    require_purgeable(&conn, database_id)?;
     // The file first. A row naming a database that is gone shows up in
     // `list` as missing; a database no row names is unattributable, and that
     // is the state this whole design exists to prevent.

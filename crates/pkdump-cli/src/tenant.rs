@@ -253,10 +253,25 @@ pub fn run(args: TenantArgs) -> anyhow::Result<()> {
                     a.database_id
                 );
             }
-            let user = tenants::purge(&a.database_id)?;
+            // Nothing expires a tenant's zone objects, so purge is what removes them: the
+            // zone and the key first, proven, then the database (sp-yzwkhr).
+            let (zone, config) =
+                dumpster_kit_lake::open_tenant_zone_purge(&pkdump_site::lake_env()).map_err(
+                    |e| {
+                        anyhow::anyhow!(
+                            "purge stopped at step 1 of 2, opening the tenant zone: {e}. The \
+                         collection database was NOT removed. Run the purge where the lake \
+                         credentials and master key are, or finish the zone half with `bash \
+                         deploy/erase.sh <instance> delete --tenant {} --yes` and re-run",
+                            a.database_id
+                        )
+                    },
+                )?;
+            let user = pkdump_erase::purge_tenant(zone.as_ref(), &config, &a.database_id)?;
             println!(
-                "Purged database {} (last held by {}). \
-                 Its S3 replica outlives it until retention expires.",
+                "Purged database {} (last held by {}). Its tenant-zone data is removed and its \
+                 key tombstoned; its Litestream S3 replica outlives it until that bucket's \
+                 retention expires.",
                 user.database_id, user.handle
             );
         }

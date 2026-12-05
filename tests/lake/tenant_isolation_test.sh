@@ -51,7 +51,7 @@
 # and lake/src/pkdump_lake. The inbound-leg epic (pd-8lw7) makes that premise
 # false in a way that is DESIGNED rather than accidental: the same bucket now
 # holds a **tenant zone** under `tenant/` — holdings and valuations, always
-# tenant-keyed, retained 90 days, reached by credentials that reach nothing
+# tenant-keyed, kept until purged, reached by credentials that reach nothing
 # else — and its layout module lives in crates/pkdump-lake beside the catalog's.
 #
 # So the axis is no longer the lake and not-the-lake. It is the CATALOG ZONE

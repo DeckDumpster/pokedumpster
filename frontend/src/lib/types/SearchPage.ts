@@ -34,7 +34,16 @@ total: number,
  * different question — what completing the set would cost — which is a
  * figure worth having and is not this one.
  */
-total_value: number | null, limit: number, offset: number, 
+total_value: number | null, 
+/**
+ * Physical cards held: the number of `status = 'owned'` copies of every
+ * printing the query matches, ignoring `limit`/`offset`. Three copies of
+ * one printing count three; an `ordered` copy counts none. `total` counts
+ * printings, and is not this. Same copies `total_value` values, computed
+ * in the same statement, so the count and the value describe one set of
+ * cards.
+ */
+owned_copies: number, limit: number, offset: number, 
 /**
  * Opaque token that resumes the walk after this page's last row; `None`
  * when this page reached the end of the result or was not a cursor walk

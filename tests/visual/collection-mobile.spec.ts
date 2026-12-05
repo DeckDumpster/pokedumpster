@@ -61,6 +61,7 @@ async function open(page: Page) {
 			json: {
 				rows: Array.from({ length: 40 }, (_, i) => row(i)),
 				total: 40,
+				owned_copies: 40,
 				total_value: 60,
 				limit: 40,
 				offset: 0
@@ -179,6 +180,7 @@ test('Energy and # shrink to their content and short names do not wrap', async (
 			json: {
 				rows: Array.from({ length: 40 }, (_, i) => ({ ...row(i), name: 'Psychic Energy', supertype: 'Energy', subtypes: '["Basic"]' })),
 				total: 40,
+				owned_copies: 40,
 				total_value: 60,
 				limit: 40,
 				offset: 0

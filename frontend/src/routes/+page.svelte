@@ -66,6 +66,9 @@
 	let latest = $state<ValuePoint | null>(null);
 	let sealedLatest = $state<ValuePoint | null>(null);
 	let valuedOn = $state<string | null>(null);
+	/** Live count of owned copies — the collection page's count line, same
+	 *  endpoint and rule, not the snapshot's `card_count`. */
+	let ownedCopies = $state<number | null>(null);
 	let sets = $state<SetSummary[]>([]);
 	let recent = $state<CollectionRow[]>([]);
 	let loading = $state(true);
@@ -73,11 +76,13 @@
 
 	onMount(async () => {
 		try {
-			const [series, allSets, batches] = await Promise.all([
+			const [series, allSets, batches, owned] = await Promise.all([
 				api.valueHistory('all'),
 				api.sets(),
-				api.batches(RECENT_BATCHES)
+				api.batches(RECENT_BATCHES),
+				api.collectionSearch('', undefined, undefined, false, 0)
 			]);
+			ownedCopies = owned.owned_copies;
 			// The `all` dimension answers with the loose cards (bucket null) and,
 			// when the tenant owns any, the sealed product. Told apart by
 			// `bucket`, never by order.
@@ -192,7 +197,7 @@
 		<Panel padding="md">
 			<div class="stat">
 				<span class="stat-label">Cards owned</span>
-				<strong class="stat-figure">{count(latest?.card_count ?? 0)}</strong>
+				<strong class="stat-figure">{count(ownedCopies ?? 0)}</strong>
 				<span class="stat-meta">{ownedMeta}</span>
 			</div>
 		</Panel>

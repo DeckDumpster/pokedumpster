@@ -42,6 +42,10 @@ const TOTAL = 56_635;
     (pd-2g84). */
 const TOTAL_VALUE = 84_952.5;
 
+/** Physical cards held in that result: owned copies, not printings. Distinct
+    from `TOTAL` so a line that printed the printing count would be caught. */
+const OWNED_COPIES = 61_204;
+
 /** One synthetic owned printing. Distinct name/number per index so a tile is
     traceable back to its position, and every field the list draws is present. */
 function row(i: number) {
@@ -101,6 +105,7 @@ async function serveHugeResult(page: Page, rows = 4_000, make = row): Promise<As
 				rows: Array.from({ length: rows }, (_, i) => make(i)),
 				total: TOTAL,
 				total_value: TOTAL_VALUE,
+				owned_copies: OWNED_COPIES,
 				limit: TOTAL,
 				offset: 0
 			}
@@ -208,7 +213,7 @@ test('the client asks for the whole result, not a page of it', async ({ page }) 
 	// stub proves — the page is holding 4,000 rows worth $6,000 and printing
 	// $84,952.50, a figure it could not have added up itself.
 	const line = page.locator('[data-testid="collection-count"]');
-	await expect(line).toContainText('56,635 cards');
+	await expect(line).toContainText('61,204 cards');
 	await expect(line).toContainText('$84,952.50');
 });
 

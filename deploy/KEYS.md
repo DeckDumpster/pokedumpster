@@ -187,6 +187,11 @@ the objects are still there.
 
 ## 6. Registering a tenant
 
+`pkdump tenant create <handle>` registers the new tenant's key state in the
+same transaction as the user row and the database file (sp-178ats): all three
+land or none do. **`keys register` is for tenants created before that change**
+(or whose row was lost), not a step of onboarding.
+
 ```bash
 bash deploy/keys.sh <instance> register <database-id>
 bash deploy/keys.sh <instance> list

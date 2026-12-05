@@ -231,18 +231,54 @@ fn unadopted(handle: &str, legacy: &Path) -> Result<DbError> {
 /// until the database has been written, so a failure part-way through leaves
 /// no user pointing at a file that does not exist.
 pub fn create(handle: &str) -> Result<Tenant> {
+    create_with(handle, |_, _| Ok(()))
+}
+
+/// [`create`], plus `also`, run inside the same transaction with the registry
+/// connection and the minted `database_id` (sp-178ats).
+///
+/// This is how `pkdump tenant create` registers the new id's key state: the
+/// key-custody crate cannot be linked into this online crate, so the caller
+/// hands the write in. If `also` fails, or the commit does, the registry row
+/// rolls back AND the database file written for the minted id is removed, so
+/// no half-created tenant remains on either side.
+pub fn create_with(
+    handle: &str,
+    also: impl FnOnce(&rusqlite::Connection, &str) -> std::result::Result<(), String>,
+) -> Result<Tenant> {
     let mut conn = registry::open()?;
     let tx = conn.transaction()?;
     let user = registry::insert(&tx, handle)?;
     // `open_user` creates the parent directory and applies the user schema,
     // so a freshly created tenant is immediately usable.
     let tenant = Tenant::of(user)?;
-    open_user(&tenant.path)?;
-    tx.commit()?;
+    let finish = || -> Result<()> {
+        open_user(&tenant.path)?;
+        also(&tx, &tenant.user.database_id).map_err(DbError::Env)?;
+        Ok(())
+    };
+    if let Err(e) = finish() {
+        drop(tx); // rolls the registry back
+        remove_database_files(&tenant.path);
+        return Err(e);
+    }
+    if let Err(e) = tx.commit() {
+        remove_database_files(&tenant.path);
+        return Err(e.into());
+    }
     Ok(Tenant {
         present: true,
         ..tenant
     })
+}
+
+/// Remove a database file this process just created, with its WAL sidecars.
+fn remove_database_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut p = path.as_os_str().to_owned();
+        p.push(suffix);
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// Every registered user, detached ones included, in creation order, each

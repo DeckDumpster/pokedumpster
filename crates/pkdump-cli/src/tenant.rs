@@ -196,11 +196,23 @@ struct IdentityRemoveArgs {
     email: String,
 }
 
+/// Create a tenant AND register its key state, in the one transaction
+/// (sp-178ats). Without the second half the shipper, the read-back and the
+/// value snapshot all skip the tenant with "no key state is registered".
+/// `pkdump keys register` remains the verb for ids created before this.
+fn create_registered(handle: &str) -> anyhow::Result<tenants::Tenant> {
+    Ok(tenants::create_with(handle, |conn, database_id| {
+        dumpster_kit_keys::state::register(conn, database_id)
+            .map(|_| ())
+            .map_err(|e| format!("could not register key state for {database_id}: {e}"))
+    })?)
+}
+
 /// Execute `pkdump tenant`.
 pub fn run(args: TenantArgs) -> anyhow::Result<()> {
     match args.command {
         TenantCommand::Create(a) => {
-            let t = tenants::create(&a.handle)?;
+            let t = create_registered(&a.handle)?;
             println!(
                 "Created user {} -> database {} at {}",
                 t.user.handle,
@@ -570,6 +582,58 @@ mod tests {
         full.extend_from_slice(argv);
         let Only::Tenant(args) = Cli::parse_from(full).command;
         args.command
+    }
+
+    /// Serialises the tests that set process-wide environment.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn in_home<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let key_var = pkdump_site::key_env().key_file_var;
+        unsafe {
+            std::env::set_var("PKDUMP_HOME", dir.path());
+            std::env::set_var(&key_var, dir.path().join("tenant-master.key"));
+        }
+        let out = f(dir.path());
+        unsafe {
+            std::env::remove_var("PKDUMP_HOME");
+            std::env::remove_var(&key_var);
+        }
+        out
+    }
+
+    #[test]
+    fn a_created_tenant_derives_a_key_and_is_listed_active() {
+        in_home(|_| {
+            dumpster_kit_keys::master::create(&pkdump_site::key_env()).unwrap();
+            let t = create_registered("alice").unwrap();
+            let reg = pkdump_db::registry::open().unwrap();
+            dumpster_kit_keys::derive::tenant_key(
+                &pkdump_site::key_env(),
+                &reg,
+                &t.user.database_id,
+            )
+            .expect("a created tenant must derive a key");
+            let rows = dumpster_kit_keys::state::list(&reg).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].database_id, t.user.database_id);
+            assert_eq!(rows[0].state, dumpster_kit_keys::KeyState::Active);
+        });
+    }
+
+    #[test]
+    fn a_failed_key_state_write_leaves_no_user_and_no_database_file() {
+        in_home(|home| {
+            let err = tenants::create_with("bob", |_, _| Err("boom".to_string()));
+            assert!(err.is_err());
+            let reg = pkdump_db::registry::open().unwrap();
+            assert!(pkdump_db::registry::lookup(&reg, "bob").unwrap().is_none());
+            let leftovers: Vec<_> = std::fs::read_dir(home.join("tenants"))
+                .map(|d| d.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            assert!(leftovers.is_empty(), "left files: {leftovers:?}");
+        });
     }
 
     /// The compatibility promise, and the trap: an operator's muscle memory

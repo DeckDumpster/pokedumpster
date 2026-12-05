@@ -225,6 +225,7 @@ fn vanished_rows(
     database_id: &str,
     holdings: &ZoneHoldings,
 ) -> anyhow::Result<std::collections::BTreeMap<String, usize>> {
+    use rusqlite::OptionalExtension;
     use std::collections::{BTreeMap, BTreeSet};
     let previous_max: Option<i64> = conn
         .query_row(
@@ -232,7 +233,7 @@ fn vanished_rows(
             [],
             |r| r.get(0),
         )
-        .ok();
+        .optional()?;
     let Some(previous_max) = previous_max else {
         return Ok(BTreeMap::new());
     };

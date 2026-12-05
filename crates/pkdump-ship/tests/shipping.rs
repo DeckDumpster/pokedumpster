@@ -1163,6 +1163,44 @@ fn a_holding_deleted_in_the_collection_and_shipped_is_not_refused() {
     assert_eq!(pkdump_ship::readback_exit_code(1, 0, 0), 0);
 }
 
+/// A delete excuses only its own `(source_table, row_id)`: a shipped deletion of sealed lot 1
+/// does not explain card 1 vanishing, and deleting card 2 does not explain card 1.
+#[test]
+fn a_deletion_explains_only_its_own_row_in_its_own_table() {
+    let world = World::new();
+    let alice = world.tenant("alice", ALICE);
+    let conn = world.collection(ALICE);
+    add_holdings(&conn, 2, "2026-08-13");
+    add_sealed(&conn, 2, "2026-08-13");
+    ship(&world, std::slice::from_ref(&alice), 100);
+    let (source, cfg) = (world.zone(), config());
+    let registry = world.registry();
+    pkdump_ship::read_back_one(&source, &cfg, &registry, &alice, "2026-08-14T09:00:00Z").unwrap();
+
+    // Cards 1 and 2 and sealed 1 and 2 are staged. Delete card 2 and sealed lot 1 for real
+    // (shipped), then lose the day that carried the inserts of everything else.
+    conn.execute("DELETE FROM collection WHERE id = 2", [])
+        .unwrap();
+    conn.execute("DELETE FROM sealed_collection WHERE id = 1", [])
+        .unwrap();
+    redate(&conn, 4, "2026-08-14");
+    ship(&world, std::slice::from_ref(&alice), 100);
+    std::fs::remove_dir_all(world.zone_root.join(format!(
+        "tenant/database_id={ALICE}/dataset=holdings/as_of=2026-08-13"
+    )))
+    .unwrap();
+
+    let err = pkdump_ship::read_back_one(&source, &cfg, &registry, &alice, "2026-08-15T09:00:00Z")
+        .unwrap_err();
+    let v = err
+        .downcast_ref::<pkdump_ship::VanishedHoldings>()
+        .unwrap_or_else(|| panic!("{err}"));
+    // Card 1 and sealed lot 2 vanished unexplained. Card 2 / sealed 1 were deleted (their
+    // delete events survive in the 08-14 part), and sealed 1's delete must not excuse card 1.
+    assert_eq!(v.per_source.get("collection"), Some(&1), "{v}");
+    assert_eq!(v.per_source.get("sealed_collection"), Some(&1), "{v}");
+}
+
 /// A tenant's first read has no previous one to compare with.
 #[test]
 fn a_first_read_is_never_refused() {

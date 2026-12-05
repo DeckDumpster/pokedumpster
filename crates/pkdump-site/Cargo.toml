@@ -11,3 +11,6 @@ description = "PokeDumpster's declarations over dumpster-kit's lake: its prefix,
 dumpster-kit-tenancy.workspace = true
 dumpster-kit-lake.workspace = true
 dumpster-kit-keys.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -129,7 +129,7 @@ mod zone_agreement {
     //! The constants are the kit's now, so the check reads the COMPILED values rather than the
     //! text of a file this repository no longer holds, and runs in the unit tier.
 
-    use dumpster_kit_lake::tenant::{CATALOG_ROOTS, RETENTION_DAYS, TENANT_ROOT};
+    use dumpster_kit_lake::tenant::{CATALOG_ROOTS, TENANT_ROOT};
 
     fn deploy(path: &str) -> String {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
@@ -157,22 +157,38 @@ mod zone_agreement {
     }
 
     #[test]
-    fn the_prefixes_and_the_window_agree_across_rust_the_policies_and_the_script() {
+    fn the_prefixes_agree_across_rust_the_policies_and_the_script_and_no_current_tenant_object_expires()
+     {
         assert_eq!(
             TENANT_ROOT, "tenant/",
             "this gate is written against tenant/"
         );
-        assert_eq!(RETENTION_DAYS, 90, "90 is the product limit");
 
         let lifecycle = deploy("policies/tenant-zone/lifecycle.json");
         assert!(
             lifecycle.contains(&format!("\"Prefix\": \"{TENANT_ROOT}\"")),
             "lifecycle.json does not scope itself to {TENANT_ROOT}"
         );
-        assert!(
-            lifecycle.contains(&format!("\"Days\": {RETENTION_DAYS}")),
-            "lifecycle.json does not expire after {RETENTION_DAYS} days"
-        );
+        // A live tenant's holdings stay for as long as the tenant does (sp-yzwkhr): the rule
+        // may age out prior versions, never current objects.
+        let doc: serde_json::Value = serde_json::from_str(&lifecycle).unwrap();
+        let rules = doc["Rules"].as_array().expect("Rules");
+        let tenant_rules: Vec<_> = rules
+            .iter()
+            .filter(|r| r["Filter"]["Prefix"] == TENANT_ROOT)
+            .collect();
+        assert!(!tenant_rules.is_empty(), "no rule covers {TENANT_ROOT}");
+        for r in tenant_rules {
+            assert!(
+                r.get("Expiration")
+                    .is_none_or(|e| e.get("Days").is_none() && e.get("Date").is_none()),
+                "lifecycle.json expires current objects under {TENANT_ROOT}: {r}"
+            );
+            assert!(
+                r.get("NoncurrentVersionExpiration").is_some(),
+                "lifecycle.json no longer ages out prior versions under {TENANT_ROOT}"
+            );
+        }
 
         let catalog = deploy("policies/tenant-zone/catalog-credentials.json");
         let tenant = deploy("policies/tenant-zone/tenant-credentials.json");
@@ -201,10 +217,6 @@ mod zone_agreement {
         assert!(
             lines.contains(&format!("TENANT_PREFIX=\"{TENANT_ROOT}\"").as_str()),
             "setup-tenant-zone.sh disagrees with the kit about the zone prefix"
-        );
-        assert!(
-            lines.contains(&format!("RETENTION_DAYS={RETENTION_DAYS}").as_str()),
-            "setup-tenant-zone.sh disagrees with the kit about the retention window"
         );
         assert!(
             lines.contains(&format!("CATALOG_PREFIXES=\"{}\"", CATALOG_ROOTS.join(" ")).as_str()),

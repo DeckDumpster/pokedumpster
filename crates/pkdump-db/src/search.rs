@@ -50,6 +50,9 @@ const OWNED_COUNT_SUBQ: &str =
 // by NULL. `CASE` short-circuits in SQLite, so the price is drawn only for a
 // printing something is actually owned of, and every other row costs one index
 // probe.
+// Physical cards held of one printing: its `owned` copies, one each.
+const OWNED_COPIES_SUBQ: &str =
+    "SELECT COUNT(*) FROM collection c WHERE c.printing_id = p.printing_id AND c.status = 'owned'";
 const OWNED_VALUE_SUBQ: &str = concat!(
     "CASE WHEN EXISTS (SELECT 1 FROM collection c \
                         WHERE c.printing_id = p.printing_id AND c.status = 'owned') \
@@ -177,6 +180,14 @@ pub struct SearchPage {
     /// different question — what completing the set would cost — which is a
     /// figure worth having and is not this one.
     pub total_value: Option<f64>,
+    /// Physical cards held: the number of `status = 'owned'` copies of every
+    /// printing the query matches, ignoring `limit`/`offset`. Three copies of
+    /// one printing count three; an `ordered` copy counts none. `total` counts
+    /// printings, and is not this. Same copies `total_value` values, computed
+    /// in the same statement, so the count and the value describe one set of
+    /// cards.
+    #[ts(type = "number")]
+    pub owned_copies: i64,
     #[ts(type = "number")]
     pub limit: u32,
     #[ts(type = "number")]
@@ -368,7 +379,7 @@ pub fn search_page(
     slice: Slice,
 ) -> Result<SearchPage> {
     let started = std::time::Instant::now();
-    let (total, total_value) = totals(conn, compiled)?;
+    let (total, total_value, owned_copies) = totals(conn, compiled)?;
     let totals_ms = started.elapsed().as_secs_f64() * 1000.0;
     let page = match slice {
         Slice::Page { limit, offset } => Some((limit, offset)),
@@ -383,6 +394,7 @@ pub fn search_page(
         rows,
         total,
         total_value,
+        owned_copies,
         limit,
         offset,
         next_cursor: None,
@@ -405,7 +417,7 @@ pub fn search_page_after(
     cursor: Option<&str>,
 ) -> Result<SearchPage> {
     let fp = fingerprint(compiled);
-    let (after, total, total_value, totals_ms) = match cursor {
+    let (after, total, total_value, owned_copies, totals_ms) = match cursor {
         Some(token) => {
             let c = Cursor::decode(token)?;
             if c.fp != fp {
@@ -420,13 +432,20 @@ pub fn search_page_after(
                 Some(c.keys.iter().map(json_to_value).collect()),
                 c.total,
                 c.total_value,
+                c.owned_copies,
                 None,
             )
         }
         None => {
             let started = std::time::Instant::now();
-            let (t, v) = totals(conn, compiled)?;
-            (None, t, v, Some(started.elapsed().as_secs_f64() * 1000.0))
+            let (t, v, n) = totals(conn, compiled)?;
+            (
+                None,
+                t,
+                v,
+                n,
+                Some(started.elapsed().as_secs_f64() * 1000.0),
+            )
         }
     };
     if limit == 0 {
@@ -434,6 +453,7 @@ pub fn search_page_after(
             rows: Vec::new(),
             total,
             total_value,
+            owned_copies,
             limit,
             offset: 0,
             next_cursor: None,
@@ -451,6 +471,7 @@ pub fn search_page_after(
                 keys: keys.iter().map(value_to_json).collect(),
                 total,
                 total_value,
+                owned_copies,
             }
             .encode(),
         ),
@@ -460,6 +481,7 @@ pub fn search_page_after(
         rows: keyed.into_iter().map(|(r, _)| r).collect(),
         total,
         total_value,
+        owned_copies,
         limit,
         offset: 0,
         next_cursor,
@@ -476,6 +498,7 @@ struct Cursor {
     keys: Vec<serde_json::Value>,
     total: i64,
     total_value: Option<f64>,
+    owned_copies: i64,
 }
 
 impl Cursor {
@@ -544,13 +567,14 @@ fn json_to_value(v: &serde_json::Value) -> Value {
 /// One statement, because the two are the same fact counted in different units
 /// and a second statement would be a second execution of the same WHERE clause
 /// — and, worse, of a WHERE clause that could drift from this one.
-pub fn totals(conn: &Connection, compiled: &CompiledSearch) -> Result<(i64, Option<f64>)> {
+pub fn totals(conn: &Connection, compiled: &CompiledSearch) -> Result<(i64, Option<f64>, i64)> {
     let sql = format!(
-        "SELECT COUNT(*), SUM(({OWNED_VALUE_SUBQ})) {FROM_CLAUSE} WHERE {}",
+        "SELECT COUNT(*), SUM(({OWNED_VALUE_SUBQ})), \
+                COALESCE(SUM(({OWNED_COPIES_SUBQ})), 0) {FROM_CLAUSE} WHERE {}",
         where_clause(compiled)
     );
     let row = conn.query_row(&sql, params_from_iter(compiled.params.iter()), |r| {
-        Ok((r.get(0)?, r.get(1)?))
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     })?;
     Ok(row)
 }

@@ -67,7 +67,7 @@ async function open(page: Page, width: number) {
 	await stabilize(page);
 	await page.route('**/api/collection/search*', (route) =>
 		route.fulfill({
-			json: { rows: Array.from({ length: 5 }, (_, i) => row(i)), total: 5, total_value: 7.5, limit: 5, offset: 0 }
+			json: { rows: Array.from({ length: 5 }, (_, i) => row(i)), total: 5, total_value: 7.5, owned_copies: 5, limit: 5, offset: 0 }
 		})
 	);
 	await page.addInitScript(() => {

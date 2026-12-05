@@ -52,6 +52,9 @@
 	// Printings the query matches in total — equal to `searchRows.length`, and
 	// kept as its own field because it is the endpoint that says so.
 	let searchTotal = $state(0);
+	// Physical cards held in that result (`status = 'owned'` copies) — what the
+	// count line prints. `searchTotal` counts printings and is not a card count.
+	let searchOwnedCopies = $state(0);
 
 	// The header figure beside the count. It comes from the endpoint, like the
 	// count does (pd-2g84): it is the condition-adjusted value of every OWNED
@@ -297,12 +300,14 @@
 			const res = await api.collectionSearch(query, sortKey, sortDir, false, 'all');
 			searchRows = res.rows;
 			searchTotal = res.total;
+			searchOwnedCopies = res.owned_copies;
 			searchTotalValue = res.total_value;
 		} catch (e) {
 			if (e instanceof SearchQueryError) {
 				searchError = { message: e.message, position: e.position };
 				searchRows = [];
 				searchTotal = 0;
+				searchOwnedCopies = 0;
 				searchTotalValue = null;
 			} else {
 				error = e instanceof Error ? e.message : String(e);
@@ -1308,7 +1313,7 @@
 			onclick={() => (valueOpen = true)}
 			title="Collection value over time"
 		>
-			{count(searchTotal)}
+			{count(searchOwnedCopies)}
 			cards{#if searchTotalValue !== null}, {money(searchTotalValue)}{/if}
 		</button>
 		<button

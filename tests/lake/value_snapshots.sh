@@ -354,7 +354,7 @@ pkdump_cli keys register "$BOB" >/dev/null || die "keys register bob failed"
 # them, so without the backfill the zone would be empty and correct. 2, not 0:
 # ghost is registered with no database, and every job here says so.
 expect_rc 2 "${WORK}/emit.log" pkdump_cli outbox emit --all --all-tenants
-expect_rc 2 "${WORK}/ship.log" ship_job run
+expect_rc 2 "${WORK}/ship.log" ship_job run --no-refresh
 expect_rc 2 "${WORK}/holdings.log" ship_job holdings
 
 # The premise every section below rests on, checked rather than assumed: what

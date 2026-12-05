@@ -80,6 +80,15 @@ struct RunArgs {
     /// free, so it is spelled out rather than fiddled with.
     #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_ROWS)]
     max_rows: usize,
+
+    /// Skip the nightly refresh of holdings nearing the zone's expiry (sp-jsouzc).
+    ///
+    /// For the container gates only: their fixtures back-date outbox events by
+    /// months, which the refresh would read as holdings about to expire and
+    /// re-emit, changing the object counts those gates exist to assert. The
+    /// shipped unit never passes it.
+    #[arg(long)]
+    no_refresh: bool,
 }
 
 #[derive(Args)]
@@ -190,7 +199,12 @@ fn do_run(a: &RunArgs) -> anyhow::Result<i32> {
 
     // Holdings nearing the zone's expiry go back into the outbox first, so they ship tonight.
     let mut refresh_failed = false;
-    for r in pkdump_ship::refresh_all(&tenants, chrono::Utc::now()) {
+    let refreshed = if a.no_refresh {
+        vec![]
+    } else {
+        pkdump_ship::refresh_all(&tenants, chrono::Utc::now())
+    };
+    for r in refreshed {
         match r.events {
             Ok(n) => println!(
                 "    refresh {} ({}): {n} holding(s) re-emitted (older than {} days)",

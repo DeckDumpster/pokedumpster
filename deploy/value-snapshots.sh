@@ -205,7 +205,7 @@ case "$RC" in
     ;;
 2)
     # Named, so the journal line is greppable and says WHO rather than "some".
-    SKIPPED="$(printf '%s\n' "$OUT" | sed -n 's/^ *skipped \([^:]*\):.*/\1/p' | paste -sd' ' -)"
+    SKIPPED="$(printf '%s\n' "$OUT" | sed -n 's/^ *skipped \([^:]*\): *\(.*\)$/\1 (\2)/p' | paste -sd';' - | sed 's/;/; /g')"
     echo "value-snapshots: PARTIAL — tenants skipped: ${SKIPPED:-unknown} (${INSTANCE})" >&2
     "${SCRIPT_DIR}/alert.sh" "PokeDumpster value snapshots PARTIAL (${INSTANCE})" \
         "Skipped: ${SKIPPED:-unknown}. The run completed for everyone else; see journalctl --user -u pkdump-value-snapshots@${INSTANCE}.service" ||

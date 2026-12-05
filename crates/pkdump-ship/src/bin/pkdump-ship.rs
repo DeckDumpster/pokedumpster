@@ -188,6 +188,28 @@ fn do_run(a: &RunArgs) -> anyhow::Result<i32> {
     );
     let _ = std::io::stdout().flush();
 
+    // Holdings nearing the zone's expiry go back into the outbox first, so they ship tonight.
+    let mut refresh_failed = false;
+    for r in pkdump_ship::refresh_all(&tenants, chrono::Utc::now()) {
+        match r.events {
+            Ok(n) => println!(
+                "    refresh {} ({}): {n} holding(s) re-emitted (older than {} days)",
+                r.handle,
+                r.database_id,
+                pkdump_ship::REFRESH_AGE_DAYS
+            ),
+            // Not fatal: the shipment still runs, and a holding has 30 more nights.
+            Err(why) => {
+                refresh_failed = true;
+                eprintln!(
+                    "    refresh {} ({}): FAILED — {why}",
+                    r.handle, r.database_id
+                );
+            }
+        }
+    }
+    let _ = std::io::stdout().flush();
+
     let report = pkdump_ship::ship_all(zone.as_ref(), &config, &registry, &tenants, a.max_rows);
     let outcome = report.outcome();
 
@@ -231,6 +253,12 @@ fn do_run(a: &RunArgs) -> anyhow::Result<i32> {
                 eprintln!("  {database_id}: {why}");
             }
         }
+    }
+    // A refresh that failed is a partial night even when every shipment was clean: the
+    // holdings it was to save are still in the zone, but with fewer nights to spare.
+    if refresh_failed && outcome == Outcome::Clean {
+        eprintln!("PARTIAL — the refresh failed for some tenant(s); see the lines above");
+        return Ok(Outcome::Partial.code());
     }
     Ok(outcome.code())
 }

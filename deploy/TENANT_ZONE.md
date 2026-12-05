@@ -90,6 +90,13 @@ state is still current has to be re-materialised inside the window or they
 age out of the zone. That is a constraint the shipper inherits, and it is
 stated here because this is what makes it true.
 
+The shipper meets it itself (sp-jsouzc): before each night's shipment
+`pkdump-ship run` re-emits, through the outbox, every holding whose newest
+event was written more than `REFRESH_AGE_DAYS` ago (`RETENTION_DAYS` minus 30,
+so 60 today), and prints per tenant how many it refreshed. A holding with a
+recent event is not touched, so a quiet night emits nothing. The refresh is
+recorded in `ownership_emit_log` as `stale:<cutoff>` (provenance `redrive`).
+
 > Raising the window is a **decision to file**, not a default to edit. It
 > appears in three files that a gate holds together (§5); changing one is a
 > failing test, which is the intent.

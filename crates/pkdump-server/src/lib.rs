@@ -1033,6 +1033,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn collection_line_and_home_count_owned_physical_cards_live() {
+        let (dir, router, fx) = test_app().await;
+        let tok = fx.valid_token("u@example.com");
+        {
+            let c = pkdump_db::open_shared(&dir.path().join("shared.sqlite")).unwrap();
+            c.execute(
+                "INSERT INTO cards (card_id, set_code, number, number_sortable, name) \
+                 VALUES ('sv3pt5-2', 'sv3pt5', '2', 2, 'Ivysaur')",
+                [],
+            )
+            .unwrap();
+            for (id, card) in [
+                ("sv3pt5-1-holo", "sv3pt5-1"),
+                ("sv3pt5-2-normal", "sv3pt5-2"),
+                ("sv3pt5-2-holo", "sv3pt5-2"),
+            ] {
+                let variant = id.rsplit('-').next().unwrap();
+                c.execute(
+                    "INSERT OR IGNORE INTO variants (code, label, sort_rank) VALUES (?1, ?1, 99)",
+                    [variant],
+                )
+                .ok();
+                c.execute(
+                    "INSERT INTO printings (printing_id, card_id, variant) VALUES (?1, ?2, ?3)",
+                    [id, card, variant],
+                )
+                .unwrap();
+            }
+        }
+        let add = |printing: &'static str| {
+            let router = router.clone();
+            let tok = tok.clone();
+            async move {
+                let body = format!(r#"{{"printing_id":"{printing}","source":"manual_id"}}"#);
+                let resp = router
+                    .oneshot(request("POST", "/api/collection", Some(&tok), Some(&body)))
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::CREATED);
+                serde_json::from_str::<serde_json::Value>(&body_string(resp).await).unwrap()["id"]
+                    .as_i64()
+                    .unwrap()
+            }
+        };
+        for _ in 0..3 {
+            add("sv3pt5-1-normal").await;
+        }
+        add("sv3pt5-2-normal").await;
+        add("sv3pt5-2-holo").await;
+        let ordered = add("sv3pt5-1-holo").await;
+        let resp = router
+            .clone()
+            .oneshot(request(
+                "PUT",
+                &format!("/api/collection/{ordered}/status"),
+                Some(&tok),
+                Some(r#"{"status":"ordered"}"#),
+            ))
+            .await
+            .unwrap();
+        assert!(resp.status().is_success(), "{}", resp.status());
+
+        // The collection line reads the default search; the home page asks the
+        // same endpoint for nothing but the figure.
+        let read = |uri: &'static str| {
+            let router = router.clone();
+            let tok = tok.clone();
+            async move {
+                let resp = router
+                    .oneshot(request("GET", uri, Some(&tok), None))
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                serde_json::from_str::<serde_json::Value>(&body_string(resp).await).unwrap()
+                    ["owned_copies"]
+                    .as_i64()
+                    .expect("owned_copies is on the envelope")
+            }
+        };
+        assert_eq!(read("/api/collection/search?limit=all").await, 5);
+        assert_eq!(read("/api/collection/search?limit=0").await, 5);
+
+        add("sv3pt5-1-normal").await;
+        assert_eq!(read("/api/collection/search?limit=all").await, 6);
+        assert_eq!(read("/api/collection/search?limit=0").await, 6);
+    }
+
+    #[tokio::test]
     async fn search_returns_a_page_envelope_with_a_bounded_default() {
         let (_d, router, fx) = test_app().await;
         let tok = fx.valid_token("u@example.com");

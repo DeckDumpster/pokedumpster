@@ -566,3 +566,116 @@ fn a_tenant_who_never_shipped_is_still_deleted_and_still_proven() {
     assert_eq!(done.dropped.count(), 0);
     assert!(done.verdict.proven());
 }
+
+// ── `pkdump tenant purge` (sp-yzwkhr) ───────────────────────────────────────
+
+/// A zone whose deletes fail: the object store being down at purge time.
+struct DeadZone<'a>(&'a DirStore);
+
+impl ObjectPurge for DeadZone<'_> {
+    fn list(&self, key_prefix: &str) -> dumpster_kit_lake::Result<Vec<String>> {
+        ObjectPurge::list(self.0, key_prefix)
+    }
+    fn delete(&self, _key: &str) -> dumpster_kit_lake::Result<()> {
+        Err(dumpster_kit_lake::LakeError::S3(
+            "the bucket refused the delete".to_string(),
+        ))
+    }
+    fn describe(&self) -> String {
+        "a zone that refuses deletes".to_string()
+    }
+}
+
+/// The ruling: purging a tenant is what removes its zone data, now that nothing expires it.
+#[test]
+fn purging_a_detached_tenant_empties_its_partition_and_tombstones_its_key() {
+    let world = World::new();
+    let alice = world.tenant("alice", ALICE);
+    let bob = world.tenant("bob", BOB);
+    world.add_holdings(&alice, 4);
+    world.add_holdings(&bob, 2);
+    world.seal_a_valuation(ALICE);
+    assert_eq!(world.ship().events(), 6);
+    let alice_prefix = dumpster_kit_lake::tenant_prefix(ALICE).unwrap();
+    let bob_prefix = dumpster_kit_lake::tenant_prefix(BOB).unwrap();
+    assert!(!world.keys_under(&alice_prefix).is_empty());
+
+    pkdump_db::tenants::detach("alice").unwrap();
+    let purged = pkdump_erase::purge_tenant(&world.zone, &world.config, ALICE).unwrap();
+
+    assert_eq!(purged.database_id, ALICE);
+    assert!(
+        world.keys_under(&alice_prefix).is_empty(),
+        "the partition must hold no current object once purge returns"
+    );
+    assert!(
+        !world.keys_under(&bob_prefix).is_empty(),
+        "bob is untouched"
+    );
+    let verdict =
+        pkdump_erase::verify(&world.zone, &world.config, &world.registry(), ALICE, None).unwrap();
+    assert!(proof(&verdict, Check::Derivation).held, "key is tombstoned");
+    assert!(verdict.proven());
+    assert!(
+        !world
+            .home
+            .join("tenants")
+            .join(format!("{ALICE}.sqlite"))
+            .exists(),
+        "the collection database goes too"
+    );
+}
+
+/// A failed zone removal stops the purge, names the step and the command that finishes it,
+/// and leaves the collection where it was so the purge can be re-run.
+#[test]
+fn a_purge_whose_zone_removal_fails_exits_nonzero_and_keeps_the_collection() {
+    let world = World::new();
+    let alice = world.tenant("alice", ALICE);
+    world.add_holdings(&alice, 3);
+    world.ship();
+    pkdump_db::tenants::detach("alice").unwrap();
+
+    let err = pkdump_erase::purge_tenant(&DeadZone(&world.zone), &world.config, ALICE)
+        .unwrap_err()
+        .to_string();
+
+    assert!(err.contains("step 1 of 2"), "must name the step: {err}");
+    assert!(
+        err.contains(&format!("pkdump-erase delete --tenant {ALICE}")),
+        "must name the finishing command: {err}"
+    );
+    assert!(
+        alice.path.exists(),
+        "the database must survive a failed purge"
+    );
+    assert!(
+        pkdump_db::registry::find(&world.registry(), ALICE)
+            .unwrap()
+            .is_some()
+    );
+
+    // And it is resumable: with the zone back, the same call finishes.
+    pkdump_erase::purge_tenant(&world.zone, &world.config, ALICE).unwrap();
+    assert!(!alice.path.exists());
+}
+
+/// A live tenant is refused before the zone is touched — the tombstone is never lifted.
+#[test]
+fn purge_never_touches_the_zone_of_a_live_tenant() {
+    let world = World::new();
+    let alice = world.tenant("alice", ALICE);
+    world.add_holdings(&alice, 2);
+    world.ship();
+
+    let err = pkdump_erase::purge_tenant(&world.zone, &world.config, ALICE)
+        .unwrap_err()
+        .to_string();
+
+    assert!(err.contains("still active"), "{err}");
+    assert!(
+        !world
+            .keys_under(&dumpster_kit_lake::tenant_prefix(ALICE).unwrap())
+            .is_empty()
+    );
+}

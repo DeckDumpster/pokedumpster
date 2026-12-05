@@ -3,7 +3,7 @@
 # Govern the TENANT ZONE (pd-uz8q, item 2 of pd-8lw7).
 #
 # The tenant zone is `tenant/` inside the lake's own bucket: holdings and
-# valuations, always keyed by database_id, retained 90 days, reachable only by
+# valuations, always keyed by database_id, kept for as long as the tenant exists, reachable only by
 # credentials that reach nothing else. It is a DIFFERENT OBJECT from the
 # catalog zone (`raw/`, `lake/`) that happens to share a bucket with it, and
 # this script is what makes that separation real rather than described.
@@ -16,7 +16,7 @@
 #
 # "There is no retention rule" and "I am not allowed to look" are OPPOSITE
 # facts, and this script printed the same sentence for both. On a check whose
-# subject is a rule that DELETES TENANT DATA AFTER 90 DAYS that is worse than
+# subject is a rule that could DELETE A LIVE TENANT'S DATA that is worse than
 # having no check, because it is trusted: the direction that hurts is not the
 # one seen first (an identity that can read nothing, reported as "never
 # applied") but its inverse — once the rule IS applied, an operator whose
@@ -37,8 +37,8 @@
 #
 # ── WHAT IT APPLIES, AND WHAT IT ONLY PRINTS ────────────────────────────────
 #
-# Retention is bucket configuration, so it is APPLIED: a 90-day expiration
-# scoped to `tenant/`, read back and checked afterwards, because an S3 lifecycle
+# Retention is bucket configuration, so it is APPLIED: a noncurrent-version expiration
+# (and NO expiry of current objects) scoped to `tenant/`, read back and checked afterwards, because an S3 lifecycle
 # PUT that lands somewhere unexpected reports success exactly like one that does
 # not.
 #
@@ -52,7 +52,7 @@
 #
 # ── THE REFUSALS ────────────────────────────────────────────────────────────
 #
-# This script writes a rule whose whole job is DELETING OBJECTS AFTER 90 DAYS,
+# This script writes a rule whose job is ageing out PRIOR VERSIONS,
 # so every way it could be pointed at the wrong bucket is a refusal:
 #
 #   * no bucket configured          -> names ~/.config/pkdump/lake.env and stops
@@ -63,10 +63,10 @@
 #     or `lake/`, or one with no       INDEFINITE and deliberately unmanaged; a
 #     prefix at all                    lifecycle rule that spans the bucket would
 #                                      quietly start deleting it
-#   * 90 days changed to anything   -> stops. It is a hard product limit, not a
-#     else                             tunable — it IS the backfill window and it
-#                                      is what bounds a missed deletion's blast
-#                                      radius. Changing it is a decision to file
+#   * a rule that expires CURRENT     -> exit 1. A tenant's holdings live as long as the
+#     objects under `tenant/`           tenant does (sp-yzwkhr); removing them is the
+#     at any age                        purge's job, not the calendar's. Evidence: a 90-day
+#                                       expiry silently emptied a live collection
 #
 # Prod-safe: it touches no systemd unit, no podman volume, no container, and no
 # tenant database. It talks to one bucket and nothing else.
@@ -80,7 +80,6 @@ POLICY_DIR="${SCRIPT_DIR}/policies/tenant-zone"
 # other copy, and `cargo test -p pkdump-site zone_agreement` is what stops them drifting.
 TENANT_PREFIX="tenant/"
 CATALOG_PREFIXES="raw/ lake/"
-RETENTION_DAYS=90
 
 # The aws CLI, overridable as a whole command so the gate can run a
 # containerised one instead of depending on the host having it installed. Every
@@ -160,7 +159,7 @@ fi
 [ -n "$BUCKET" ] || die "no bucket: pass --bucket, or set PKDUMP_LAKE_S3_BUCKET in ${LAKE_ENV}.
 The tenant zone lives in the LAKE's bucket under the ${TENANT_PREFIX} prefix (decided 2026-08-13:
 one bucket, separate prefix, revisited once proven out). Its name is host configuration and has
-no default — guessing one here would mean applying a 90-day delete rule to a bucket nobody named."
+no default — guessing one here would mean applying a lifecycle rule to a bucket nobody named."
 
 # The one bucket this must never be pointed at. Everything in the lake is
 # reproducible; the Litestream bucket holds the only irreplaceable data in the
@@ -314,14 +313,12 @@ check_lifecycle() {
 		esac
 	fi
 
-	TENANT_PREFIX="$TENANT_PREFIX" CATALOG_PREFIXES="$CATALOG_PREFIXES" \
-		RETENTION_DAYS="$RETENTION_DAYS" python3 -c '
+	TENANT_PREFIX="$TENANT_PREFIX" CATALOG_PREFIXES="$CATALOG_PREFIXES" python3 -c '
 import json, os, sys
 
 doc = json.load(sys.stdin)
 tenant = os.environ["TENANT_PREFIX"]
 catalog = os.environ["CATALOG_PREFIXES"].split()
-want_days = int(os.environ["RETENTION_DAYS"])
 
 problems = []
 covering = []
@@ -360,12 +357,16 @@ for rule in doc.get("Rules", []):
         continue
 
     covering.append(rid)
-    days = (rule.get("Expiration") or {}).get("Days")
-    if days != want_days:
+    # Objects of a live tenant never expire (sp-yzwkhr): a rule that expires CURRENT objects
+    # under tenant/ at any age deletes a collection the tenant still owns, and the
+    # nightly valuation reads the shortfall as a smaller collection. Only a delete
+    # marker clean-up is allowed under Expiration.
+    exp = rule.get("Expiration") or {}
+    if "Days" in exp or "Date" in exp:
         problems.append(
-            f"rule {rid!r} expires {tenant} after {days} days, not {want_days}. "
-            f"{want_days} days is a hard product limit, not a tunable: it IS the backfill "
-            f"window, and it is what bounds a missed deletion s blast radius"
+            f"rule {rid!r} expires current objects under {tenant} ({exp}). A live tenant "
+            f"must keep its holdings: purging the tenant removes them, and only prior "
+            f"versions age out, under NoncurrentVersionExpiration"
         )
 
 # Absence and wrongness are different answers with different repairs, so they
@@ -374,9 +375,8 @@ for rule in doc.get("Rules", []):
 # that reaches the catalog, that is the more urgent fact and it wins.
 if not covering:
     print(
-        f"   !! ABSENT: no enabled rule expires {tenant!r}, so the tenant zone retains "
-        f"indefinitely — the catalog s policy applied to the one kind of data it was "
-        f"never meant for",
+        f"   !! ABSENT: no enabled rule covers {tenant!r}, so superseded versions of "
+        f"tenant objects (a purged tenant s) never age out",
         file=sys.stderr,
     )
 
@@ -386,7 +386,7 @@ if problems:
     sys.exit(1)
 if not covering:
     sys.exit(3)
-print(f"   ok   {tenant} expires after {want_days} days ({", ".join(covering)}); "
+print(f"   ok   no rule expires current {tenant} objects ({", ".join(covering)}); "
       f"no rule reaches the catalog zone")
 ' <<<"$applied"
 }

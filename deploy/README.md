@@ -821,7 +821,7 @@ direction: it reads the lake and never writes to it.
 
 **The rule is about the CATALOG ZONE**, and since the inbound leg (pd-8lw7) that
 distinction is load-bearing: the same bucket also holds the **tenant zone** under
-`tenant/` — holdings and valuations, always tenant-keyed, retained 90 days,
+`tenant/` — holdings and valuations, always tenant-keyed, kept until the tenant is purged,
 reached by credentials that reach nothing else (`deploy/TENANT_ZONE.md`). So the
 guard's axis is the catalog zone against the tenant zone rather than the lake
 against everything else (pd-7x83), and the tenant zone is a carve-out with the

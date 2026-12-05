@@ -253,10 +253,13 @@ pub fn run(args: TenantArgs) -> anyhow::Result<()> {
                     a.database_id
                 );
             }
-            let user = tenants::purge(&a.database_id)?;
+            let user = purge(&a.database_id, || {
+                dumpster_kit_lake::open_tenant_zone_purge(&pkdump_site::lake_env())
+            })?;
             println!(
-                "Purged database {} (last held by {}). \
-                 Its S3 replica outlives it until retention expires.",
+                "Purged database {} (last held by {}). Its tenant-zone data is removed and its \
+                 key tombstoned; its Litestream S3 replica outlives it until that bucket's \
+                 retention expires.",
                 user.database_id, user.handle
             );
         }
@@ -292,6 +295,27 @@ pub fn run(args: TenantArgs) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// `pkdump tenant purge`: nothing expires a tenant's zone objects, so purge is what removes
+/// them — the zone and the key first, proven, then the database (sp-yzwkhr). `open_zone` is
+/// injected so the refusal for a box with no lake credentials (the app container) is testable.
+fn purge(
+    database_id: &str,
+    open_zone: impl FnOnce() -> dumpster_kit_lake::Result<(
+        Box<dyn dumpster_kit_lake::ObjectPurge>,
+        dumpster_kit_lake::TenantZoneConfig,
+    )>,
+) -> anyhow::Result<pkdump_db::registry::User> {
+    let (zone, config) = open_zone().map_err(|e| {
+        anyhow::anyhow!(
+            "purge stopped at step 1 of 2, opening the tenant zone: {e}. The collection \
+             database was NOT removed. Run the purge where the lake credentials and master key \
+             are, or finish the zone half with `bash deploy/erase.sh <instance> delete \
+             --tenant {database_id} --yes` and re-run"
+        )
+    })?;
+    pkdump_erase::purge_tenant(zone.as_ref(), &config, database_id)
 }
 
 /// `pkdump tenant identity` — manage verified-identity bindings.
@@ -718,6 +742,25 @@ mod tests {
         };
         assert_eq!(r.handle, "alice");
         assert_eq!(r.email, "alice@example.com");
+    }
+
+    /// A purge on a box that cannot reach the tenant zone (the app container) stops at the
+    /// zone step, names it and the command that finishes it, and does not go on to the database.
+    #[test]
+    fn purge_without_a_tenant_zone_stops_at_step_one_and_says_how_to_finish() {
+        let err = purge("01J0000000000000000000000Z", || {
+            Err(dumpster_kit_lake::LakeError::NotConfigured(
+                "no lake configured".to_string(),
+            ))
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("step 1 of 2"), "{err}");
+        assert!(err.contains("NOT removed"), "{err}");
+        assert!(
+            err.contains("erase.sh <instance> delete --tenant 01J0000000000000000000000Z"),
+            "{err}"
+        );
     }
 
     /// Purge takes a `database_id`, not a handle. Naming a person is how a

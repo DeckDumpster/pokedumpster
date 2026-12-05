@@ -3862,6 +3862,7 @@ dependencies = [
  "pkdump-core",
  "pkdump-db",
  "pkdump-derive",
+ "pkdump-erase",
  "pkdump-ingest",
  "pkdump-server",
  "pkdump-site",
@@ -4060,6 +4061,7 @@ dependencies = [
  "dumpster-kit-keys",
  "dumpster-kit-lake",
  "dumpster-kit-tenancy",
+ "serde_json",
 ]
 
 [[package]]

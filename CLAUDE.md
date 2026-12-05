@@ -137,7 +137,7 @@ bash tests/lake/value_snapshots.sh
                                  #   shipped wrapper its timer runs
 bash tests/lake/tenant_zone.sh   # the tenant zone's credential boundary, BOTH
                                  #   directions, seen green AND red — plus the
-                                 #   90-day retention, mechanically
+                                 #   absence of any current-object expiry, mechanically
 bash tests/lake/shipper.sh       # the shipper against a real bucket under the
                                  #   real tenant policy: killed mid-run and
                                  #   resumed, and the catalog role unable to
@@ -1438,11 +1438,12 @@ Five things are decisions, not implementation:
   It also gives up snapshots/time-travel deliberately — holdings want current
   state per tenant, deletable, not history. The catalog wants the opposite,
   which is why the catalog *is* Iceberg.
-- **90-day retention, and it is a product limit rather than a tunable.** The
-  catalog's indefinite window is justified by "we may need to rebuild any
-  historical price"; nothing equivalent covers holdings. 90 days IS the
-  backfill window, and it is what bounds a missed deletion's blast radius.
-  Enforced by a lifecycle rule that `deploy/setup-tenant-zone.sh` applies
+- **A live tenant's objects never expire** (sp-yzwkhr; was a 90-day expiry, which
+  emptied a live collection on 2026-11-26 while every nightly job reported success).
+  `pkdump tenant purge` is what removes a tenant's partition and tombstones its key,
+  proven as `pkdump-erase` proves it; prior object versions age out under the
+  noncurrent-version rule. The lifecycle rule carries no `Expiration`.
+  Applied by `deploy/setup-tenant-zone.sh`
   **and then reads back** — a PUT that scoped itself to the wrong prefix
   succeeds identically to one that did not.
   **That read-back has three answers, and the exit code is which one**

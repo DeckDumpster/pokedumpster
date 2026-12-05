@@ -1,13 +1,10 @@
 {
   "Rules": [
     {
-      "ID": "pkdump-tenant-zone-90-day-expiry",
+      "ID": "pkdump-tenant-zone-noncurrent-expiry",
       "Status": "Enabled",
       "Filter": {
         "Prefix": "tenant/"
-      },
-      "Expiration": {
-        "Days": 90
       },
       "NoncurrentVersionExpiration": {
         "NoncurrentDays": 90

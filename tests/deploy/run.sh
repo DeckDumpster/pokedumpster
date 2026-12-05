@@ -3270,9 +3270,9 @@ case "$args" in
 		exit 254
 		;;
 	wrongdays) echo '{"Rules":[{"ID":"too-long","Status":"Enabled","Filter":{"Prefix":"tenant/"},"Expiration":{"Days":365}}]}' ;;
-	reachescatalog) echo '{"Rules":[{"ID":"tenant","Status":"Enabled","Filter":{"Prefix":"tenant/"},"Expiration":{"Days":90}},{"ID":"tidy-raw","Status":"Enabled","Filter":{"Prefix":"raw/"},"Expiration":{"Days":30}}]}' ;;
+	reachescatalog) echo '{"Rules":[{"ID":"tenant","Status":"Enabled","Filter":{"Prefix":"tenant/"},"NoncurrentVersionExpiration":{"NoncurrentDays":90}},{"ID":"tidy-raw","Status":"Enabled","Filter":{"Prefix":"raw/"},"Expiration":{"Days":30}}]}' ;;
 	notenant) echo '{"Rules":[{"ID":"scratch","Status":"Enabled","Filter":{"Prefix":"scratch/"},"Expiration":{"Days":7}}]}' ;;
-	correct) echo '{"Rules":[{"ID":"pkdump-tenant-zone-90-day-expiry","Status":"Enabled","Filter":{"Prefix":"tenant/"},"Expiration":{"Days":90}}]}' ;;
+	correct) echo '{"Rules":[{"ID":"pkdump-tenant-zone-noncurrent-expiry","Status":"Enabled","Filter":{"Prefix":"tenant/"},"NoncurrentVersionExpiration":{"NoncurrentDays":90}}]}' ;;
 	esac
 	;;
 esac
@@ -3350,7 +3350,7 @@ check "…and never renders the ABSENT verdict" "0" \
 
 # PRESENT BUT WRONG keeps exit 1 — both shapes of it.
 TZ_DAYS="$(tz_check wrongdays)"
-check "365 days on tenant/ -> exit 1" "1" \
+check "an expiry of current objects on tenant/ -> exit 1" "1" \
 	"$(printf '%s' "$TZ_DAYS" | grep -c 'RC=1$' || true)"
 TZ_CAT="$(tz_check reachescatalog)"
 check "a second rule reaching raw/ -> exit 1" "1" \

@@ -719,12 +719,18 @@ check "carol's partition is gone from the zone" "0" "$(carol_zone_keys | grep -c
 check "…and nobody else's went with it" "yes" \
 	"$([[ "$(zone_ls | grep -c "database_id=${ALICE}/" || true)" -gt 0 ]] && echo yes || echo no)"
 
-ship_job holdings --data-dir /data --tenant carol >"${WORK}/carol-read-2.log" 2>&1 ||
-	{
-		cat "${WORK}/carol-read-2.log"
-		die "the read-back over an emptied zone failed"
-	}
-check "an emptied zone materialises no holdings at all" "" "$(carol_holdings)"
+# The holdings the first read staged are now gone from the bucket with no
+# deletion event: the read-back REFUSES carol (exit 4, sp-t1npvi) rather than
+# staging the empty set, and leaves the previous read exactly as it was. That
+# refusal is also the proof the reader reads the bucket: one that fell back to
+# the live table would find nothing missing and succeed.
+READ2_RC=0
+ship_job holdings --data-dir /data --tenant carol >"${WORK}/carol-read-2.log" 2>&1 || READ2_RC=$?
+sed 's/^/  | /' "${WORK}/carol-read-2.log"
+check "an emptied zone is refused as VANISHED holdings, exit 4" "4" "$READ2_RC"
+check "…naming the repair command" "yes" \
+	"$(grep -q 'outbox emit --all --tenant' "${WORK}/carol-read-2.log" && echo yes || echo no)"
+check "…and the previous read is left exactly as it was" "$INCREMENTAL" "$(carol_holdings)"
 check "…while the collection it is written beside is untouched" "2 1" \
 	"$(carol_sql 'SELECT count(*) FROM collection') $(carol_sql 'SELECT count(*) FROM sealed_collection')"
 

@@ -473,6 +473,10 @@ echo "==> §5d And the sealed row comes back when the zone is read again"
 # The inverse, and it is what stops §5b passing on a transform that simply
 # never writes a sealed row. Re-read the zone — the real path, the shipped
 # binary — and the same sealed row must return.
+# The mismatched lot above is this gate's own invention, not a holding any read
+# staged: take it back out, or the read-back (rightly, sp-t1npvi) refuses alice
+# for a staged holding that is gone from the zone with no deletion.
+tenant_exec "$ALICE" "DELETE FROM zone_sealed_holdings WHERE id = 99" || die "could not remove the staged mismatched lot"
 expect_rc 2 "${WORK}/holdings2.log" ship_job holdings
 snapshot --date "$DATE_NEW" --tenant alice >/dev/null || die "the re-run failed"
 diff <(dump "$ALICE" "$DATE_NEW") "$FIXTURE/expected-alice-${DATE_NEW}.tsv" ||

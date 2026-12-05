@@ -1070,6 +1070,120 @@ fn a_change_that_has_not_shipped_is_not_in_the_staged_holdings() {
     assert_eq!(dump(&conn, "zone_holdings"), dump(&conn, "collection"));
 }
 
+/// sp-t1npvi. The zone's oldest parts expire (90 days); a read-back that replaced the staged
+/// tables with whatever the zone reduces to shrank a tenant overnight with every job green.
+#[test]
+fn a_read_back_refuses_a_tenant_whose_staged_holdings_vanished_without_a_deletion() {
+    let world = World::new();
+    let alice = world.tenant("alice", ALICE);
+    let bob = world.tenant("bob", BOB);
+    let conn = world.collection(ALICE);
+    add_holdings(&conn, 3, "2026-08-13");
+    add_sealed(&conn, 2, "2026-08-13");
+    add_holdings(&conn, 1, "2026-08-14");
+    add_holdings(&world.collection(BOB), 2, "2026-08-13");
+    let tenants = [alice.clone(), bob.clone()];
+    assert_eq!(ship(&world, &tenants, 100).outcome(), Outcome::Clean);
+
+    let (source, cfg) = (world.zone(), config());
+    let registry = world.registry();
+    let read = |t: &pkdump_db::tenants::Tenant, at: &str| {
+        pkdump_ship::read_back_one(&source, &cfg, &registry, t, at)
+    };
+    assert!(read(&alice, "2026-08-14T09:00:00Z").unwrap().is_some());
+    assert!(read(&bob, "2026-08-14T09:00:00Z").unwrap().is_some());
+    let staged = |c: &Connection| {
+        (
+            dump(c, "zone_holdings"),
+            dump(c, "zone_sealed_holdings"),
+            c.query_row(
+                "SELECT quote(parts) || quote(events) || quote(max_seq) || quote(partitions) \
+                 || quote(rows) || quote(per_source) || quote(read_at) FROM zone_holdings_run",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap(),
+        )
+    };
+    let before = staged(&conn);
+    assert_eq!(before.0.len(), 4);
+
+    // The 90-day expiry: alice's oldest day is gone from the zone.
+    let gone = world.zone_root.join(format!(
+        "tenant/database_id={ALICE}/dataset=holdings/as_of=2026-08-13"
+    ));
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    let err = read(&alice, "2026-08-15T09:00:00Z").unwrap_err();
+    let vanished = err
+        .downcast_ref::<pkdump_ship::VanishedHoldings>()
+        .unwrap_or_else(|| panic!("not a vanished-holdings refusal: {err}"));
+    assert_eq!(vanished.per_source.get("collection"), Some(&3));
+    assert_eq!(vanished.per_source.get("sealed_collection"), Some(&2));
+    let message = err.to_string();
+    assert!(
+        message.contains("3 card(s)")
+            && message.contains("2 sealed lot(s)")
+            && message.contains(ALICE)
+            && message.contains("pkdump outbox emit --all --tenant alice"),
+        "{message}"
+    );
+    assert_eq!(staged(&conn), before, "the previous read is left untouched");
+    // Every other tenant is still read.
+    assert!(read(&bob, "2026-08-15T09:00:00Z").unwrap().is_some());
+    assert_eq!(
+        pkdump_ship::readback_exit_code(2, 1, 1),
+        pkdump_ship::EXIT_VANISHED,
+        "the status deploy/ship.sh pages on, not the skip's 2"
+    );
+}
+
+/// A deletion in the collection that has shipped is an explanation, not a vanishing.
+#[test]
+fn a_holding_deleted_in_the_collection_and_shipped_is_not_refused() {
+    let world = World::new();
+    let alice = world.tenant("alice", ALICE);
+    let conn = world.collection(ALICE);
+    add_holdings(&conn, 3, "2026-08-13");
+    add_sealed(&conn, 2, "2026-08-13");
+    ship(&world, std::slice::from_ref(&alice), 100);
+    let (source, cfg) = (world.zone(), config());
+    let registry = world.registry();
+    pkdump_ship::read_back_one(&source, &cfg, &registry, &alice, "2026-08-14T09:00:00Z").unwrap();
+
+    conn.execute("DELETE FROM collection WHERE id IN (1, 2)", [])
+        .unwrap();
+    conn.execute("DELETE FROM sealed_collection", []).unwrap();
+    redate(&conn, 5, "2026-08-14");
+    ship(&world, std::slice::from_ref(&alice), 100);
+
+    pkdump_ship::read_back_one(&source, &cfg, &registry, &alice, "2026-08-15T09:00:00Z").unwrap();
+    assert_eq!(dump(&conn, "zone_holdings").len(), 1);
+    assert_eq!(dump(&conn, "zone_sealed_holdings").len(), 0);
+    assert_eq!(pkdump_ship::readback_exit_code(1, 0, 0), 0);
+}
+
+/// A tenant's first read has no previous one to compare with.
+#[test]
+fn a_first_read_is_never_refused() {
+    let world = World::new();
+    let alice = world.tenant("alice", ALICE);
+    add_holdings(&world.collection(ALICE), 2, "2026-08-13");
+    ship(&world, std::slice::from_ref(&alice), 100);
+    let (source, cfg) = (world.zone(), config());
+    assert!(
+        pkdump_ship::read_back_one(
+            &source,
+            &cfg,
+            &world.registry(),
+            &alice,
+            "2026-08-14T09:00:00Z"
+        )
+        .unwrap()
+        .is_some()
+    );
+}
+
 /// A tenant reads their own partition and nobody else's, which the prefix
 /// gives — and could not read another's anyway, which the key gives.
 #[test]

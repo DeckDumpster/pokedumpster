@@ -58,6 +58,9 @@
 #      The offline copy is incomplete and nothing else in the system would ever
 #      notice. This pages, with its own message, because the journal tail
 #      OnFailure= sends does not say which tenant or which range.
+#   4  (read-back only, sp-t1npvi) HOLDINGS VANISHED — a tenant's staged holdings
+#      are gone from the zone with no deletion event. Refused and paged, with the
+#      repair named; the tenant keeps the previous staged tables.
 #   1  the run never started, or shipped nobody at all, or read nobody back.
 #
 # 3 is a separate status rather than folded into 1 because the two need
@@ -300,6 +303,17 @@ case "$RB_RC" in
         "Skipped: ${RB_SKIPPED:-unknown}. Those tenants get no value snapshot tonight; see journalctl --user -u pkdump-ship@${INSTANCE}.service" ||
         echo "ship: the READ BACK PARTIAL warning reached nobody (no Pushover channel configured) — the run itself is unaffected" >&2
     ;;
+4)
+    # sp-t1npvi. Holdings the previous read staged are gone from the zone and no
+    # deletion event accounts for them (the zone lost parts). The tenant was
+    # REFUSED and keeps the previous staged tables, so tonight's valuation skips
+    # them rather than writing a shrunken figure. Pages, with its own message.
+    VANISHED="$(printf '%s\n' "$RB_OUT" | sed -n 's/^ *skipped [^:]*: VANISHED //p' | paste -sd'; ' -)"
+    echo "ship: VANISHED HOLDINGS — a read-back refused a tenant (${INSTANCE}): ${VANISHED:-see the journal}" >&2
+    "${SCRIPT_DIR}/alert.sh" "PokeDumpster HOLDINGS VANISHED (${INSTANCE})" \
+        "${VANISHED:-Staged holdings vanished from the zone with no deletion; see the journal.} Repair: pkdump outbox emit --all --tenant <handle>, then re-run ship." ||
+        echo "ship: the VANISHED alarm reached nobody (no Pushover channel configured) — the unit still fails, which is the remaining signal" >&2
+    ;;
 *)
     # Not silent even though OnFailure= pages: this one says WHICH half, and
     # "the shipment worked and the read-back did not" is the whole diagnosis.
@@ -310,10 +324,11 @@ case "$RB_RC" in
     ;;
 esac
 
-# 3 > 1 > 2 > 0. A gap is the only one no later run can repair, so it is the
+# 4 (a read-back refusal, sp-t1npvi) is a fifth number the read-back can return and
+# ranks just under a GAP: 3 > 4 > 1 > 2 > 0. A gap is the only one no later run can repair, so it is the
 # one the unit is told about even when the read-back also went wrong; the
 # journal above has already named both halves either way.
-for CANDIDATE in 3 1 2; do
+for CANDIDATE in 3 4 1 2; do
     case "${RC}:${RB_RC}" in
     "${CANDIDATE}:"* | *":${CANDIDATE}") exit "$CANDIDATE" ;;
     esac

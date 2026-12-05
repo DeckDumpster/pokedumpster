@@ -257,8 +257,8 @@ pub fn run(args: TenantArgs) -> anyhow::Result<()> {
                 dumpster_kit_lake::open_tenant_zone_purge(&pkdump_site::lake_env())
             })?;
             println!(
-                "Purged database {} (last held by {}). Its tenant-zone data is removed and its \
-                 key tombstoned; its Litestream S3 replica outlives it until that bucket's \
+                "Purged database {} (last held by {}). Nothing of it remains in the tenant zone (removed, or never shipped) and its \
+                 key is tombstoned where it had one; its Litestream S3 replica outlives it until that bucket's \
                  retention expires.",
                 user.database_id, user.handle
             );
@@ -307,15 +307,57 @@ fn purge(
         dumpster_kit_lake::TenantZoneConfig,
     )>,
 ) -> anyhow::Result<pkdump_db::registry::User> {
-    let (zone, config) = open_zone().map_err(|e| {
-        anyhow::anyhow!(
+    let (zone, config) = match open_zone() {
+        Ok(z) => z,
+        // A box with no lake configured has put nothing in a zone — but only the tenant's own
+        // cursor can say that about THIS tenant: the app container on a box that does have a
+        // lake is unconfigured too, and must not skip a zone it cannot see.
+        Err(dumpster_kit_lake::LakeError::NotConfigured(_))
+            if never_shipped(database_id).unwrap_or(false) =>
+        {
+            let registry = pkdump_db::registry::open()?;
+            pkdump_db::tenants::require_purgeable(&registry, database_id)?;
+            return Ok(pkdump_db::tenants::purge(database_id)?);
+        }
+        Err(e) => anyhow::bail!(
             "purge stopped at step 1 of 2, opening the tenant zone: {e}. The collection \
              database was NOT removed. Run the purge where the lake credentials and master key \
              are, or finish the zone half with `bash deploy/erase.sh <instance> delete \
              --tenant {database_id} --yes` and re-run"
-        )
-    })?;
+        ),
+    };
     pkdump_erase::purge_tenant(zone.as_ref(), &config, database_id)
+}
+
+/// True only when the tenant's own database proves nothing was ever shipped to the zone: no
+/// cursor row, or one at 0. A missing or unreadable database proves nothing and is an error.
+fn never_shipped(database_id: &str) -> anyhow::Result<bool> {
+    let path = pkdump_db::tenant_db_path_for_id(database_id)?;
+    never_shipped_at(&path)
+}
+
+fn never_shipped_at(path: &std::path::Path) -> anyhow::Result<bool> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let has_cursor: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='ownership_outbox_cursor'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_cursor {
+        return Ok(true);
+    }
+    let thru: Option<i64> = conn
+        .query_row(
+            "SELECT shipped_thru FROM ownership_outbox_cursor WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e),
+        })?;
+    Ok(thru.unwrap_or(0) == 0)
 }
 
 /// `pkdump tenant identity` — manage verified-identity bindings.
@@ -761,6 +803,26 @@ mod tests {
             err.contains("erase.sh <instance> delete --tenant 01J0000000000000000000000Z"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_tenant_with_a_shipped_cursor_has_shipped_and_a_fresh_one_has_not() {
+        let dir = std::env::temp_dir().join(format!("pkdump-ns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fresh = dir.join("fresh.sqlite");
+        rusqlite::Connection::open(&fresh).unwrap();
+        assert!(never_shipped_at(&fresh).unwrap());
+        let shipped = dir.join("shipped.sqlite");
+        let c = rusqlite::Connection::open(&shipped).unwrap();
+        c.execute_batch(
+            "CREATE TABLE ownership_outbox_cursor (id INTEGER PRIMARY KEY, shipped_thru INTEGER NOT NULL, shipped_at TEXT NOT NULL);
+             INSERT INTO ownership_outbox_cursor VALUES (1, 7, 'x');",
+        )
+        .unwrap();
+        drop(c);
+        assert!(!never_shipped_at(&shipped).unwrap());
+        assert!(never_shipped_at(&dir.join("missing.sqlite")).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Purge takes a `database_id`, not a handle. Naming a person is how a

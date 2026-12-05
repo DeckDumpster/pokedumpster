@@ -211,7 +211,10 @@ removes the zone data and tombstones the key** (nothing else expires a live or
 detached tenant's objects), proving it as this job does; if it cannot, it exits
 non-zero, names the step, and leaves the collection database where it was.
 That means it must be run where the tenant profile and the master key are — the
-app container has neither, and there it stops at step 1 and tells you so. The
+app container has neither, and there it stops at step 1 and tells you so —
+unless the lake is unconfigured AND the tenant's own database shows nothing was ever
+shipped (no cursor row, or `shipped_thru` 0), in which case no zone data exists and
+the purge proceeds. A shipped tenant is never purged without the zone. The
 erase job below is that half on its own, and running it first is still the way
 to do it:
 

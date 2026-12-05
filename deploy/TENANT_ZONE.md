@@ -604,6 +604,17 @@ what the offline side was told. What the transform refuses is the case nothing
 else can see: a read-back that never happened, one that happened too early, or
 one that happened in two halves.
 
+### A fourth: staged holdings that vanished (sp-t1npvi)
+
+`pkdump-ship holdings` also refuses a tenant when a `(source_table, row_id)` staged by the
+previous read is missing from the new reduction and no `delete` event after the previous
+read's `max_seq` accounts for it — the signature of zone parts expiring or being lost. The
+tenant's staging tables and `zone_holdings_run` are left exactly as they were (tonight's
+valuation then skips them under the "behind the zone" refusal), every other tenant is still
+read, and the run exits **4**, which `deploy/ship.sh` pages on (a skip alone is 2 and does
+not). Repair: `pkdump outbox emit --all --tenant <handle>`, then run the shipment again. A
+first read is never refused, and a deletion that shipped is an explanation, not a vanishing.
+
 ### What the zone does not carry
 
 Both holdings tables are shipped (`pkdump_db::outbox::SOURCE_TABLES`). The

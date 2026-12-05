@@ -215,3 +215,194 @@ pub fn refresh_all(
         })
         .collect()
 }
+
+/// The exit status of `pkdump-ship holdings` when a tenant was REFUSED because holdings staged
+/// by the previous read are gone from the zone with no deletion event to account for them
+/// (sp-t1npvi). `deploy/ship.sh` pages on it; a skip alone is exit 2 and does not page.
+pub const EXIT_VANISHED: i32 = 4;
+
+/// A tenant refused by the read-back: staged holdings vanished without a deletion.
+#[derive(Debug)]
+pub struct VanishedHoldings {
+    pub handle: String,
+    pub database_id: String,
+    /// Source table -> how many of the previous read's rows are gone and unexplained.
+    pub per_source: std::collections::BTreeMap<String, usize>,
+}
+
+impl std::fmt::Display for VanishedHoldings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = |t: &str| self.per_source.get(t).copied().unwrap_or(0);
+        write!(
+            f,
+            "VANISHED {}: {} card(s) and {} sealed lot(s) staged by the previous read are gone \
+             from the zone with no deletion event shipped since. Refused; the staged tables \
+             are left as the previous read wrote them. If the zone lost parts, repair with: \
+             pkdump outbox emit --all --tenant {}",
+            self.database_id,
+            n("collection"),
+            n("sealed_collection"),
+            self.handle
+        )
+    }
+}
+
+impl std::error::Error for VanishedHoldings {}
+
+/// The exit status of a read-back over `tenants` tenants, `skipped` of which failed and
+/// `vanished` of which were refused for vanished holdings. Vanished outranks the rest: it is
+/// the one that must page, and the others are in the journal either way.
+pub fn readback_exit_code(tenants: usize, skipped: usize, vanished: usize) -> i32 {
+    if vanished > 0 {
+        EXIT_VANISHED
+    } else if skipped == 0 {
+        Outcome::Clean.code()
+    } else if skipped == tenants {
+        Outcome::Failed.code()
+    } else {
+        Outcome::Partial.code()
+    }
+}
+
+/// Which of the previous read's staged rows are missing from `holdings` and not explained by a
+/// deletion event after that read. Empty on a first read.
+fn vanished_rows(
+    conn: &Connection,
+    source: &dyn ObjectSource,
+    config: &TenantZoneConfig,
+    key: &TenantKey,
+    database_id: &str,
+    holdings: &ZoneHoldings,
+) -> anyhow::Result<std::collections::BTreeMap<String, usize>> {
+    use rusqlite::OptionalExtension;
+    use std::collections::{BTreeMap, BTreeSet};
+    let previous_max: Option<i64> = conn
+        .query_row(
+            &format!("SELECT max_seq FROM {HOLDINGS_RUN_TABLE} WHERE dataset = 'holdings'"),
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(previous_max) = previous_max else {
+        return Ok(BTreeMap::new());
+    };
+
+    let mut missing: BTreeSet<(String, i64)> = BTreeSet::new();
+    for (table, staging) in HOLDINGS_SOURCES {
+        let exists: bool = conn.query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [staging],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            continue;
+        }
+        let mut stmt = conn.prepare(&format!("SELECT id FROM {staging}"))?;
+        for id in stmt.query_map([], |r| r.get::<_, i64>(0))? {
+            let pair = ((*table).to_string(), id?);
+            if !holdings.rows.contains_key(&pair) {
+                missing.insert(pair);
+            }
+        }
+    }
+    if missing.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    for pair in deleted_after(source, config, key, database_id, previous_max)? {
+        missing.remove(&pair);
+    }
+    let mut per_source = BTreeMap::new();
+    for (table, _) in missing {
+        *per_source.entry(table).or_insert(0) += 1;
+    }
+    Ok(per_source)
+}
+
+/// The `(source_table, row_id)` pairs with a deletion event whose `seq` is after `after`.
+/// Parts that end at or before `after` cannot carry one and are not opened.
+fn deleted_after(
+    source: &dyn ObjectSource,
+    config: &TenantZoneConfig,
+    key: &TenantKey,
+    database_id: &str,
+    after: i64,
+) -> anyhow::Result<std::collections::BTreeSet<(String, i64)>> {
+    let prefix = config.rooted(dumpster_kit_lake::dataset_prefix(
+        database_id,
+        dumpster_kit_lake::TenantDataset::Holdings,
+    )?);
+    let mut out = std::collections::BTreeSet::new();
+    for object_key in source.list_keys(&prefix)? {
+        if !object_key.ends_with(dumpster_kit_lake::PART_SUFFIX) {
+            continue;
+        }
+        // `part-seq-<from>-<to>.parquet.enc`
+        let ends_at = object_key
+            .rsplit('/')
+            .next()
+            .and_then(|f| f.strip_prefix("part-seq-"))
+            .and_then(|f| f.split('.').next())
+            .and_then(|f| f.rsplit('-').next())
+            .and_then(|to| to.parse::<i64>().ok());
+        if ends_at.is_some_and(|to| to <= after) {
+            continue;
+        }
+        let sealed = source.get(&object_key)?;
+        let part = encode::decode(cipher::open(key, &object_key, &sealed)?)?;
+        for e in part {
+            if e.op == "delete" && e.seq > after {
+                out.insert((e.source_table, e.row_id));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One tenant's read-back: read the zone, refuse if staged holdings vanished without a
+/// deletion, else stage. `Ok(None)` is a deliberate revocation, which is not a failure.
+/// A refusal is a [`VanishedHoldings`] inside the error and writes nothing.
+pub fn read_back_one(
+    source: &dyn ObjectSource,
+    config: &TenantZoneConfig,
+    registry: &Connection,
+    tenant: &pkdump_db::tenants::Tenant,
+    read_at: &str,
+) -> anyhow::Result<Option<ZoneHoldings>> {
+    let id = &tenant.user.database_id;
+    // The key first, before the database is opened — the same order the shipper uses, and for
+    // the same reason: a tenant whose holdings we have undertaken not to hold is not one to go
+    // looking for.
+    let key = match tenant_key(registry, id) {
+        Ok(key) => key,
+        Err(e) if e.is_deliberate_revocation() => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    anyhow::ensure!(
+        tenant.path.exists(),
+        "no database at {} for {id}",
+        tenant.path.display()
+    );
+
+    let holdings = read(source, config, &key, id)?;
+    // Named, not merely counted (pd-bbv7): a source the zone carries and this reader has no
+    // staging table for is a holding nothing values, every night.
+    for (table, count) in &holdings.declined {
+        eprintln!(
+            "    {id}: {count} event(s) from `{table}` were not materialised — this reader \
+             has no staging table for it, so nothing values those holdings"
+        );
+    }
+    let conn = pkdump_db::open_user(&tenant.path)?;
+    let per_source = vanished_rows(&conn, source, config, &key, id, &holdings)?;
+    if !per_source.is_empty() {
+        return Err(VanishedHoldings {
+            handle: tenant.user.handle.clone(),
+            database_id: id.clone(),
+            per_source,
+        }
+        .into());
+    }
+    materialize(&conn, &holdings, read_at)?;
+    Ok(Some(holdings))
+}

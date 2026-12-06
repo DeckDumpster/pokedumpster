@@ -89,7 +89,7 @@ const TCGCSV: Requirements<'static> = Requirements {
     incomplete: Incomplete::Refuse,
 };
 
-/// The tail. Absent is still a refusal for `sets` — a date no refresh reached the tail of is a
+/// The tail. Absent is still a refusal for `sets` — a date on which no run reached the tail of is a
 /// date nothing landed — but SHORT is a partial night rather than an underivable one
 /// (pd-llbq). `cards` is fetched only for sets the catalog lacks, so a night with no new set
 /// lands none, and that is an ordinary night rather than a gap; short is the tail dying

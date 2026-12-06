@@ -239,24 +239,6 @@ pub enum Scope {
     /// is an afterthought" assumption this bead exists to delete. The
     /// operator always has the pair to hand: they read it off the event.
     Row { table: String, id: i64 },
-    /// Every current holding whose newest event was WRITTEN before `before`
-    /// (sp-jsouzc) — the nightly refresh that keeps the tenant zone's 90-day
-    /// expiry from taking a holding nobody has touched.
-    ///
-    /// "Written" is when the event reached the outbox, not its `occurred_at`:
-    /// a re-emitted event carries the row's own last-known time (rule 3), so
-    /// `occurred_at` never advances and could not tell a refreshed holding
-    /// from a stale one. An event inside an [`EMIT_LOG`] run's `seq` range
-    /// was written when that run completed; any other event is a trigger
-    /// firing, whose `occurred_at` is the moment it was written. A holding
-    /// with no event at all is stale by definition — it is not in the zone.
-    ///
-    /// `at` is the time the run is recorded as completing, so a caller that
-    /// owns the clock (a test, or a nightly run saying what night it is) is
-    /// consistent with the `before` it computed from the same instant.
-    /// Removals are not re-emitted: a deleted holding expiring out of the
-    /// zone is the zone agreeing with the collection.
-    Stale { before: String, at: String },
 }
 
 impl Scope {
@@ -268,7 +250,6 @@ impl Scope {
             // The pair, not the number: a ledger row reading `row:1` would
             // not say which holding was redriven.
             Scope::Row { table, id } => format!("row:{table}:{id}"),
-            Scope::Stale { before, .. } => format!("stale:{before}"),
         }
     }
 
@@ -279,10 +260,7 @@ impl Scope {
     pub fn provenance(&self) -> Source {
         match self {
             Scope::Collection => Source::Backfill,
-            // The `source` column's CHECK admits three values and an existing
-            // collection's table cannot be re-checked in place; a refresh IS a
-            // redrive of current state, and the ledger's scope says which.
-            Scope::Seq { .. } | Scope::Row { .. } | Scope::Stale { .. } => Source::Redrive,
+            Scope::Seq { .. } | Scope::Row { .. } => Source::Redrive,
         }
     }
 
@@ -520,7 +498,7 @@ pub fn emit(conn: &mut Connection, scope: &Scope, force: bool) -> Result<Emitted
     let mut per_table = Vec::new();
     for (table, ts_col) in SOURCE_TABLES {
         let mut n = emit_current_rows(&tx, table, ts_col, scope, source, snapshot)?;
-        if !matches!(scope, Scope::Collection | Scope::Stale { .. }) {
+        if !matches!(scope, Scope::Collection) {
             n += emit_missing_rows(&tx, table, scope, source, snapshot)?;
         }
         per_table.push(((*table).to_string(), n));
@@ -542,31 +520,21 @@ pub fn emit(conn: &mut Connection, scope: &Scope, force: bool) -> Result<Emitted
         (Some(last - events as i64 + 1), Some(last))
     };
 
-    // A refresh that found nothing stale leaves no trace: one ledger row per
-    // tenant per night would be the whole of what a quiet night wrote.
-    if events > 0 || !matches!(scope, Scope::Stale { .. }) {
-        let at = match scope {
-            Scope::Stale { at, .. } => Some(at.as_str()),
-            _ => None,
-        };
-        tx.execute(
-            &format!(
-                "INSERT INTO {EMIT_LOG} \
-                     (scope, source, completed_at, rows_emitted, seq_first, seq_last, forced) \
-                 VALUES (?1, ?2, coalesce(?7, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), \
-                         ?3, ?4, ?5, ?6)"
-            ),
-            rusqlite::params![
-                scope.label(),
-                source.as_str(),
-                events as i64,
-                seq_first,
-                seq_last,
-                force as i64,
-                at,
-            ],
-        )?;
-    }
+    tx.execute(
+        &format!(
+            "INSERT INTO {EMIT_LOG} \
+                 (scope, source, completed_at, rows_emitted, seq_first, seq_last, forced) \
+             VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?3, ?4, ?5, ?6)"
+        ),
+        rusqlite::params![
+            scope.label(),
+            source.as_str(),
+            events as i64,
+            seq_first,
+            seq_last,
+            force as i64,
+        ],
+    )?;
     tx.commit()?;
 
     Ok(Emitted {
@@ -615,22 +583,6 @@ fn scope_predicate(
     match scope {
         Scope::Collection => ("1".to_string(), vec![]),
         Scope::Row { table: t, .. } if t != table => ("0".to_string(), vec![]),
-        Scope::Stale { before, .. } => (
-            format!(
-                "coalesce((SELECT max(coalesce( \
-                     (SELECT l.completed_at FROM {EMIT_LOG} l \
-                       WHERE o.seq BETWEEN l.seq_first AND l.seq_last), \
-                     o.occurred_at)) \
-                   FROM {TABLE} o \
-                  WHERE o.source_table = ? AND o.row_id = {id_expr} AND o.seq <= ?), \
-                 '') < ?"
-            ),
-            vec![
-                Value::Text(table.to_string()),
-                Value::Integer(snapshot),
-                Value::Text(before.clone()),
-            ],
-        ),
         Scope::Row { id, .. } => (format!("{id_expr} = ?"), vec![Value::Integer(*id)]),
         Scope::Seq { from, to } => (
             format!(

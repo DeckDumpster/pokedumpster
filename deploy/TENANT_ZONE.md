@@ -93,17 +93,8 @@ applied and then read back by `setup-tenant-zone.sh`. Not documented —
 rule" and "I could not read the rule" are opposite facts and get different
 exits, because the repair for one is to apply a rule the other already has.
 
-Nothing in the zone ages out any more (§2), so the re-materialisation below is
-no longer needed to keep a live tenant's holdings. It stays for now and its
-removal is its own item, waiting for the live rule to be changed (the old
-bucket rule still expires current objects until `--apply` has run).
-
-The shipper still does it (sp-jsouzc): before each night's shipment
-`pkdump-ship run` re-emits, through the outbox, every holding whose newest
-event was written more than `REFRESH_AGE_DAYS` ago (`RETENTION_DAYS` minus 30,
-so 60 today), and prints per tenant how many it refreshed. A holding with a
-recent event is not touched, so a quiet night emits nothing. The refresh is
-recorded in `ownership_emit_log` as `stale:<cutoff>` (provenance `redrive`).
+Nothing in the zone ages out any more (§2), so the shipper re-emits nothing to keep a holding
+alive: `pkdump-ship run` ships only what changed.
 
 > Raising the window is a **decision to file**, not a default to edit. It
 > appears in three files that a gate holds together (§5); changing one is a

@@ -113,7 +113,7 @@
 #                      credential policies and a lifecycle rule, and by nothing
 #                      else. Assert the boundary in BOTH directions against a
 #                      MinIO, then BREAK it deliberately and assert the same
-#                      checks go red; assert the 90-day retention is mechanical
+#                      checks go red; assert the lifecycle rule (no current-object expiry) is mechanical
 #                      and that no rule can reach raw/, whose retention is
 #                      indefinite by decision. See tests/lake/tenant_zone.sh.
 #  14e.Phase 3 gate:   a collection valued from the TENANT ZONE, which since
@@ -1321,14 +1321,14 @@ if tier lake; then
     # rule, and by nothing else. A policy is one misconfiguration from being
     # nothing at all while looking identical from outside, so this gate asserts
     # the boundary in BOTH directions and then deliberately breaks it and
-    # asserts the same checks go RED. It also proves the 90-day retention is
+    # asserts the same checks go RED. It also proves the lifecycle rule is
     # mechanical rather than documented, and that no rule can reach `raw/`,
     # whose retention is indefinite by decision.
     #
     # It lives in this tier for the same reason the derive does: it is a
     # lakehouse claim about a bucket, not something a frontend change can move.
 
-    step "Queueing: Lakehouse — the tenant zone's credential boundary and its 90-day retention"
+    step "Queueing: Lakehouse — the tenant zone's credential boundary and its lifecycle rule"
     pkdump_par_add tenant-zone bash "$REPO_DIR/tests/lake/tenant_zone.sh"
 
     # --- 14d. The shipper -----------------------------------------------------

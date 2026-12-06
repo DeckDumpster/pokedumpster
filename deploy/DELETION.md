@@ -146,14 +146,12 @@ the tombstone exists:
   leaves a delete marker and the previous versions become noncurrent. They are
   ciphertext under a key that no longer derives, and
   `NoncurrentVersionExpiration: 90` in
-  `deploy/policies/tenant-zone/lifecycle.json` removes them within the zone's
-  own retention window. The tenant credential is denied
+  `deploy/policies/tenant-zone/lifecycle.json` removes them 90 days after they go noncurrent. The tenant credential is denied
   `s3:PutBucketVersioning`, so this job cannot change that arrangement in
   either direction.
 * **Anything already aged past the drop, or copied out by hand.** Same
-  answer: unreadable by key, and the 90-day lifecycle bounds how long even the
-  ciphertext lives. That is what makes 90 days safer than "indefinite, with a
-  delete button".
+  answer: unreadable by key, and the noncurrent-version rule bounds how long
+  superseded ciphertext lives.
 * **The tenant's own SQLite database**, which this command does not touch at
   all. See §6.
 
@@ -208,13 +206,24 @@ tenant-zone credential and the master key inside the online CLI, which is the
 coupling the whole zone split exists to prevent.
 
 A full account removal is therefore two commands, and the order that makes
-sense is offline first:
+sense is offline first. **Since sp-yzwkhr `pkdump tenant purge` itself also
+removes the zone data and tombstones the key** (nothing else expires a live or
+detached tenant's objects), proving it as this job does; if it cannot, it exits
+non-zero, names the step, and leaves the collection database where it was.
+That means it must be run where the tenant profile and the master key are — the
+app container has neither, and there it stops at step 1 and tells you so —
+unless the lake is unconfigured AND the tenant's own database shows nothing was ever
+shipped (no cursor row, or `shipped_thru` 0), in which case no zone data exists and
+the purge proceeds. A shipped tenant is never purged without the zone. The
+erase job below is that half on its own, and running it first is still the way
+to do it:
 
 ```bash
 bash deploy/erase.sh prod delete --tenant alice --yes --reason "account closed"
 
 podman exec pkdump-prod pkdump tenant detach alice          # release the handle
-podman exec pkdump-prod pkdump tenant purge <database_id> --yes   # the bytes
+# the bytes; run where the lake credentials are (it re-proves the zone half):
+pkdump tenant purge <database_id> --yes
 ```
 
 Offline first because the tombstone stops any further shipping immediately,

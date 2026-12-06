@@ -51,15 +51,14 @@ const OWNED_COUNT_SUBQ: &str =
 // printing something is actually owned of, and every other row costs one index
 // probe.
 // Physical cards held of one printing: its `owned` copies, one each.
-const OWNED_COPIES_SUBQ: &str =
-    "SELECT COUNT(*) FROM collection c WHERE c.printing_id = p.printing_id AND c.status = 'owned'";
+const OWNED_COPIES_SUBQ: &str = "SELECT COUNT(*) FROM collection c INDEXED BY idx_collection_printing WHERE c.printing_id = p.printing_id AND c.status = 'owned'";
 const OWNED_VALUE_SUBQ: &str = concat!(
-    "CASE WHEN EXISTS (SELECT 1 FROM collection c \
+    "CASE WHEN EXISTS (SELECT 1 FROM collection c INDEXED BY idx_collection_printing \
                         WHERE c.printing_id = p.printing_id AND c.status = 'owned') \
           THEN (",
     crate::market_price_expr!(),
     ") * (SELECT SUM(COALESCE(cond.multiplier, 1.0)) \
-            FROM collection c \
+            FROM collection c INDEXED BY idx_collection_printing \
             LEFT JOIN conditions cond ON cond.name = c.condition \
            WHERE c.printing_id = p.printing_id AND c.status = 'owned') \
      END"
@@ -568,15 +567,24 @@ fn json_to_value(v: &serde_json::Value) -> Value {
 /// and a second statement would be a second execution of the same WHERE clause
 /// — and, worse, of a WHERE clause that could drift from this one.
 pub fn totals(conn: &Connection, compiled: &CompiledSearch) -> Result<(i64, Option<f64>, i64)> {
-    let sql = format!(
-        "SELECT COUNT(*), SUM(({OWNED_VALUE_SUBQ})), \
-                COALESCE(SUM(({OWNED_COPIES_SUBQ})), 0) {FROM_CLAUSE} WHERE {}",
-        where_clause(compiled)
-    );
+    let sql = totals_sql(compiled);
     let row = conn.query_row(&sql, params_from_iter(compiled.params.iter()), |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     })?;
     Ok(row)
+}
+
+/// The `totals` statement. Every per-printing lookup of `collection` in it
+/// must go through `idx_collection_printing`: the status term is written
+/// `c.status` so the planner cannot pick `idx_collection_status`, which
+/// without `sqlite_stat1` it prefers and which walks every owned copy per
+/// printing (sp-3o6ipp).
+fn totals_sql(compiled: &CompiledSearch) -> String {
+    format!(
+        "SELECT COUNT(*), SUM(({OWNED_VALUE_SUBQ})), \
+                COALESCE(SUM(({OWNED_COPIES_SUBQ})), 0) {FROM_CLAUSE} WHERE {}",
+        where_clause(compiled)
+    )
 }
 
 /// Run the row query, optionally bounded to one `(limit, offset)` page.
@@ -1208,7 +1216,7 @@ fn where_clause(c: &CompiledSearch) -> String {
         c.where_sql.clone()
     } else {
         format!(
-            "EXISTS (SELECT 1 FROM collection c WHERE c.printing_id = p.printing_id \
+            "EXISTS (SELECT 1 FROM collection c INDEXED BY idx_collection_printing WHERE c.printing_id = p.printing_id \
              AND c.status IN ('owned', 'ordered')) AND ({})",
             c.where_sql
         )
@@ -2860,6 +2868,41 @@ mod tests {
              became index-satisfied, take it off SORTS_THAT_STILL_SORT in this \
              commit; if one regressed, it is a performance bug"
         );
+    }
+
+    #[test]
+    fn totals_look_up_copies_through_the_printing_index_with_or_without_statistics() {
+        let f = fixture();
+        for analyzed in [false, true] {
+            if analyzed {
+                f.conn.execute_batch("ANALYZE main").unwrap();
+            }
+            for catalog_wide in [false, true] {
+                let mut c = f.compile("supertype:Pokémon");
+                c.set_catalog_wide(catalog_wide);
+                let sql = totals_sql(&c);
+                let mut stmt = f
+                    .conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .unwrap();
+                let plan: Vec<String> = stmt
+                    .query_map(params_from_iter(c.params.iter()), |r| r.get::<_, String>(3))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap();
+                let ctx = format!("analyzed={analyzed} catalog_wide={catalog_wide}: {plan:#?}");
+                assert!(
+                    !plan
+                        .iter()
+                        .any(|l| l.contains("idx_collection_status") || l.contains("SCAN c")),
+                    "a totals lookup walks collection by status — {ctx}"
+                );
+                assert!(
+                    plan.iter().any(|l| l.contains("idx_collection_printing")),
+                    "totals never name the printing index — {ctx}"
+                );
+            }
+        }
     }
 
     /// Walk a result by cursor, `limit` rows at a time, until it ends.

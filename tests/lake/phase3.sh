@@ -376,7 +376,7 @@ pkdump_cli keys register "$BOB" >/dev/null || die "keys register bob failed"
 # changes AFTER them, so without this the zone would be empty and correct.
 # 2, not 0: ghost is registered and has no database, and every job here says so.
 expect_rc 2 "${WORK}/emit.log" pkdump_cli outbox emit --all --all-tenants
-expect_rc 2 "${WORK}/ship.log" ship_job run --no-refresh --data-dir /data
+expect_rc 2 "${WORK}/ship.log" ship_job run --data-dir /data
 # ONE verified listing feeding both (pd-cxq4). Two `mc` runs with their stderr
 # discarded meant either could have died and reported an empty zone instead.
 ZONE_LISTING="$(object_store_ls "" mc ls --recursive "m/${BUCKET}")" ||
@@ -471,7 +471,7 @@ diff <(dump "$ALICE" "$DATE_NEW") "$FIXTURE/expected-alice-${DATE_NEW}.tsv" ||
 echo "  ok   the card left the collection and the valuation did not notice"
 
 log "6b. …and shipping the change is what DOES move it"
-expect_rc 2 "${WORK}/ship2.log" ship_job run --no-refresh --data-dir /data
+expect_rc 2 "${WORK}/ship2.log" ship_job run --data-dir /data
 expect_rc 2 "${WORK}/holdings2.log" ship_job holdings --data-dir /data
 expect_rc 2 "${WORK}/shipped.log" snapshot --date "$DATE_NEW"
 if diff <(dump "$ALICE" "$DATE_NEW") "$FIXTURE/expected-alice-${DATE_NEW}.tsv" >/dev/null 2>&1; then
@@ -492,7 +492,7 @@ log "7. a STALE materialisation is refused, not valued"
 # it, and Phase 3 goes on producing beautiful numbers about older holdings.
 tenant_exec "$BOB" "DELETE FROM collection WHERE status = 'owned' AND id = (
     SELECT min(id) FROM collection WHERE status = 'owned')" >/dev/null
-expect_rc 2 "${WORK}/ship3.log" ship_job run --no-refresh --data-dir /data
+expect_rc 2 "${WORK}/ship3.log" ship_job run --data-dir /data
 # …and deliberately NO `holdings` run here.
 OUT=$(snapshot --date "$DATE_NEW" 2>&1) && RC=0 || RC=$?
 echo "$OUT" | sed 's/^/  | /'

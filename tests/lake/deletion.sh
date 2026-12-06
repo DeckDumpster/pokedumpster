@@ -301,7 +301,7 @@ add_holdings "${DATA}/tenants/${ALICE}.sqlite" 5 2026-08-13
 add_holdings "${DATA}/tenants/${ALICE}.sqlite" 4 2026-08-14
 add_holdings "${DATA}/tenants/${BOB}.sqlite" 3 2026-08-14
 
-ship_job run --no-refresh --data-dir /data >"${WORK}/ship.log" 2>&1 ||
+ship_job run --data-dir /data >"${WORK}/ship.log" 2>&1 ||
 	{
 		cat "${WORK}/ship.log"
 		die "the shipper failed"
@@ -462,7 +462,7 @@ check "…and every check is CLOSED" "0" \
 # the normal window — and must not reach the zone.
 add_holdings "${DATA}/tenants/${ALICE}.sqlite" 4 2026-08-15
 RC=0
-ship_job run --no-refresh --data-dir /data >"${WORK}/ship2.log" 2>&1 || RC=$?
+ship_job run --data-dir /data >"${WORK}/ship2.log" 2>&1 || RC=$?
 check "the shipper calls alice revoked rather than shipping her" "1" \
 	"$(grep -c "revoked — not shipped, by design" "${WORK}/ship2.log" || true)"
 zone_refresh

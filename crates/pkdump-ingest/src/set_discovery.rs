@@ -795,11 +795,13 @@ mod tests {
 
     #[test]
     fn the_report_names_what_discovery_declined_and_nothing_else() {
+        // 24901 is invented and bridged nowhere: a real group id here would
+        // stop being declined the day the bridge overlay names it.
         let (_d, mut conn) = shared_db();
         import_groups(
             &mut conn,
             &[
-                group(24938, "McDonald's Promos 2026"),
+                group(24901, "Holiday Calendar Promos 2027"),
                 group(24999, "ME06: Barely Listed"),
                 group(24688, "ME05: Pitch Black"),
                 group(24451, "ME: Mega Evolution Promo"),
@@ -810,7 +812,7 @@ mod tests {
         )
         .unwrap();
         for (gid, first, n) in [
-            (24938, 100_000, 15),
+            (24901, 100_000, 15),
             (24999, 200_000, 12),
             (24688, 300_000, 120),
             (24451, 400_000, 20),
@@ -832,8 +834,8 @@ mod tests {
             declined_groups(&conn).unwrap(),
             vec![
                 DeclinedGroup {
-                    group_id: 24938,
-                    name: "McDonald's Promos 2026".into(),
+                    group_id: 24901,
+                    name: "Holiday Calendar Promos 2027".into(),
                     card_numbers: 15,
                     reason: Decline::NoNumberedEraPrefix,
                 },

@@ -15,7 +15,7 @@
 //! synthesized `cards` rows (built from the group's products, via the same
 //! builder the bridge overlay uses). The set is browseable that night.
 //!
-//! Three properties keep this safe to run unattended:
+//! Four properties keep this safe to run unattended:
 //!
 //! * **Strictly additive.** A group is only considered when it links to no
 //!   set, and a set is only created when its derived `set_code` is free.
@@ -26,6 +26,10 @@
 //!   same row and replaces the synthesized data in place. `import_tail`
 //!   treats a set row with a NULL `ptcgio_fetched_at` as not-yet-imported
 //!   precisely so that hand-off happens on the next refresh.
+//! * **Declined groups are named.** `report_declined_groups` prints every
+//!   card-bearing group left without a set, and why, after each discovery
+//!   pass. A group leaves the report by being bridged or by being added to
+//!   `deny_group_ids`.
 //! * **Visible provenance, with an escape hatch.** A discovered set carries
 //!   `sets.discovered_from_group_id`, and the UI badges any set upstream
 //!   hasn't confirmed. A mistaken tile is suppressed by adding its group to
@@ -36,8 +40,9 @@
 //! group's distinct collector numbers. It deliberately misses unnumbered
 //! specials (`SV: Black Bolt`), energy umbrellas (`MEE: Mega Evolution
 //! Energies`), promo catch-alls (`ME: Mega Evolution Promo`) and
-//! collection groups (`First Partner Collection 2026`); those keep taking
-//! the hand-authored `tcgcsv_set_bridges.json` route they already took.
+//! collection groups (`First Partner Collection 2026`); those take
+//! the hand-authored `tcgcsv_set_bridges.json` route — and are reported
+//! until they are bridged or denied.
 
 use std::collections::BTreeMap;
 
@@ -210,6 +215,133 @@ fn unique_card_numbers(conn: &Connection, group_id: i64) -> Result<usize> {
         .len())
 }
 
+/// Why discovery declined a group. One decision, shared by the pass that
+/// creates sets and the report that names what it left — so the two cannot
+/// disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decline {
+    NoNumberedEraPrefix,
+    BelowFloor { count: usize, floor: usize },
+    SetCodeHeld { set_code: String },
+}
+
+impl std::fmt::Display for Decline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Decline::NoNumberedEraPrefix => write!(f, "no numbered era prefix"),
+            Decline::BelowFloor { count, floor } => {
+                write!(f, "below the floor ({count} < {floor} collector numbers)")
+            }
+            Decline::SetCodeHeld { set_code } => {
+                write!(f, "set_code {set_code} is held by another set")
+            }
+        }
+    }
+}
+
+/// `Ok((era, set_name, set_code))` when the group may become a set,
+/// otherwise the first reason it may not. Denial is the caller's concern.
+fn assess(
+    conn: &Connection,
+    policy: &DiscoveryPolicy,
+    group_id: i64,
+    group_name: &str,
+) -> Result<std::result::Result<(String, String, String), Decline>> {
+    let Some((era, number, set_name)) = parse_numbered_group_name(group_name) else {
+        return Ok(Err(Decline::NoNumberedEraPrefix));
+    };
+    let count = unique_card_numbers(conn, group_id)?;
+    if count < policy.min_unique_card_numbers {
+        return Ok(Err(Decline::BelowFloor {
+            count,
+            floor: policy.min_unique_card_numbers,
+        }));
+    }
+    let set_code = derive_set_code(&era, number);
+    // Who owns this set_code already? Only a row this same group
+    // created earlier may be adopted — anything else (an upstream set,
+    // a bridge-synthesized set, another group's discovery) keeps it.
+    let owner: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT discovered_from_group_id FROM sets WHERE set_code = ?1",
+            [&set_code],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(owner) = owner
+        && owner != Some(group_id)
+    {
+        return Ok(Err(Decline::SetCodeHeld { set_code }));
+    }
+    Ok(Ok((era, set_name, set_code)))
+}
+
+/// A card-bearing group that links to no set and that discovery declined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclinedGroup {
+    pub group_id: i64,
+    pub name: String,
+    pub card_numbers: usize,
+    pub reason: Decline,
+}
+
+/// Groups that, after bridges and discovery, still link to no set, carry at
+/// least one distinct collector number, and are not in `deny_group_ids`.
+pub fn declined_groups(conn: &Connection) -> Result<Vec<DeclinedGroup>> {
+    let policy = load_policy()?;
+    let denied: std::collections::HashSet<i64> =
+        policy.deny_group_ids.iter().map(|d| d.group_id).collect();
+    let mut stmt = conn.prepare(
+        "SELECT group_id, name FROM tcgplayer_groups \
+          WHERE set_code IS NULL ORDER BY group_id",
+    )?;
+    let groups: Vec<(i64, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for (group_id, name) in groups {
+        if denied.contains(&group_id) {
+            continue;
+        }
+        let card_numbers = unique_card_numbers(conn, group_id)?;
+        if card_numbers == 0 {
+            continue;
+        }
+        if let Err(reason) = assess(conn, &policy, group_id, &name)? {
+            out.push(DeclinedGroup {
+                group_id,
+                name,
+                card_numbers,
+                reason,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Print the declined-group report, after discovery. A statement of fact,
+/// not a failure: a group leaves it by being bridged or by being added to
+/// `deny_group_ids`.
+pub fn report_declined_groups(conn: &Connection) -> Result<usize> {
+    let declined = declined_groups(conn)?;
+    if declined.is_empty() {
+        println!("  no card-bearing TCGCSV group is left without a set");
+        return Ok(0);
+    }
+    println!(
+        "  {} card-bearing TCGCSV group(s) link to no set — bridge each in \
+         tcgcsv_set_bridges.json, or add it to deny_group_ids:",
+        declined.len()
+    );
+    for d in &declined {
+        println!(
+            "    group {:6} {:40} {:4} collector numbers — {}",
+            d.group_id, d.name, d.card_numbers, d.reason
+        );
+    }
+    Ok(declined.len())
+}
+
 /// Synthesize a set + cards for every TCGCSV group that looks like a real
 /// numbered expansion the catalog doesn't have yet.
 ///
@@ -239,29 +371,10 @@ pub fn discover_new_sets(conn: &mut Connection) -> Result<Vec<DiscoveredSet>> {
         if denied.contains(&group_id) {
             continue;
         }
-        let Some((era, number, set_name)) = parse_numbered_group_name(&group_name) else {
-            continue;
+        let (era, set_name, set_code) = match assess(conn, &policy, group_id, &group_name)? {
+            Ok(eligible) => eligible,
+            Err(_) => continue,
         };
-        if unique_card_numbers(conn, group_id)? < policy.min_unique_card_numbers {
-            continue;
-        }
-        let set_code = derive_set_code(&era, number);
-
-        // Who owns this set_code already? Only a row this same group
-        // created earlier may be adopted — anything else (an upstream set,
-        // a bridge-synthesized set, another group's discovery) keeps it.
-        let owner: Option<Option<i64>> = conn
-            .query_row(
-                "SELECT discovered_from_group_id FROM sets WHERE set_code = ?1",
-                [&set_code],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(owner) = owner
-            && owner != Some(group_id)
-        {
-            continue;
-        }
         let series = match policy.series_by_era.get(&era) {
             Some(s) => s.clone(),
             None => {
@@ -669,6 +782,79 @@ mod tests {
             )
             .unwrap();
         assert_eq!(linked, 0);
+    }
+
+    fn group(id: i64, name: &str) -> TcgGroup {
+        TcgGroup {
+            group_id: id,
+            name: name.into(),
+            abbreviation: None,
+            published_on: Some("2026-11-06T00:00:00".into()),
+        }
+    }
+
+    #[test]
+    fn the_report_names_what_discovery_declined_and_nothing_else() {
+        let (_d, mut conn) = shared_db();
+        import_groups(
+            &mut conn,
+            &[
+                group(24938, "McDonald's Promos 2026"),
+                group(24999, "ME06: Barely Listed"),
+                group(24688, "ME05: Pitch Black"),
+                group(24451, "ME: Mega Evolution Promo"),
+                group(2374, "Miscellaneous Cards & Products"),
+                group(24584, "First Partner Collection 2026"),
+            ],
+            "2026-12-11",
+        )
+        .unwrap();
+        for (gid, first, n) in [
+            (24938, 100_000, 15),
+            (24999, 200_000, 12),
+            (24688, 300_000, 120),
+            (24451, 400_000, 20),
+            (2374, 500_000, 180),
+        ] {
+            import_products(&mut conn, &numbered_products(gid, first, n), "2026-12-11").unwrap();
+        }
+        // Products with no collector number at all.
+        let mut bare = numbered_products(24584, 600_000, 5);
+        for p in &mut bare {
+            p.extended_data.clear();
+        }
+        import_products(&mut conn, &bare, "2026-12-11").unwrap();
+
+        let found = discover_new_sets(&mut conn).unwrap();
+        assert_eq!(found.len(), 1, "ME05 became a set");
+
+        assert_eq!(
+            declined_groups(&conn).unwrap(),
+            vec![
+                DeclinedGroup {
+                    group_id: 24938,
+                    name: "McDonald's Promos 2026".into(),
+                    card_numbers: 15,
+                    reason: Decline::NoNumberedEraPrefix,
+                },
+                DeclinedGroup {
+                    group_id: 24999,
+                    name: "ME06: Barely Listed".into(),
+                    card_numbers: 12,
+                    reason: Decline::BelowFloor {
+                        count: 12,
+                        floor: 50
+                    },
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_report_says_so_when_nothing_qualifies() {
+        let (_d, conn) = shared_db();
+        assert!(declined_groups(&conn).unwrap().is_empty());
+        assert_eq!(report_declined_groups(&conn).unwrap(), 0);
     }
 
     #[test]

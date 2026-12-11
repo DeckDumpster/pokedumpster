@@ -210,6 +210,7 @@ pub fn derive(conn: &mut Connection, options: &Options<'_>) -> anyhow::Result<Re
             d.set_code, d.series, d.name, d.group_id, d.cards
         );
     }
+    pkdump_ingest::set_discovery::report_declined_groups(conn)?;
 
     // 3. Synthesize card rows for bridged TCGCSV groups whose upstream
     //    pokemontcg.io entry doesn't exist yet (e.g. MEP). Idempotent

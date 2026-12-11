@@ -188,6 +188,7 @@ fn expand_only(args: RefreshArgs) -> anyhow::Result<()> {
             d.set_code, d.series, d.name, d.group_id, d.cards
         );
     }
+    pkdump_ingest::set_discovery::report_declined_groups(&conn)?;
 
     println!("Expanding variants into printings...");
     let overlay = overrides::load_variant_augmentations()?;

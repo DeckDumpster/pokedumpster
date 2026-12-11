@@ -2285,6 +2285,114 @@ mod tests {
     }
 
     #[test]
+    fn mcdonalds_2023_2024_2026_are_synthesized_sets_with_their_cards() {
+        // sp-fqtwhk. pokemontcg.io has no mcd23/mcd24/mcd26; the bridge
+        // overlay synthesizes each from its TCGCSV group.
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared.sqlite");
+        let mut conn = pkdump_db::open_shared(&shared).unwrap();
+        let cases = [
+            (
+                23306_i64,
+                "M23",
+                "mcd23",
+                "McDonald's Collection 2023",
+                "Scarlet & Violet",
+                12_i64,
+            ),
+            (
+                24163,
+                "M24",
+                "mcd24",
+                "McDonald's Collection 2024",
+                "Scarlet & Violet",
+                13,
+            ),
+            (
+                24938,
+                "M26",
+                "mcd26",
+                "McDonald's Collection 2026",
+                "Mega Evolution",
+                15,
+            ),
+        ];
+        let groups: Vec<TcgGroup> = cases
+            .iter()
+            .map(|(g, a, _, _, _, _)| TcgGroup {
+                group_id: *g,
+                name: format!("McDonald's Promos 20{}", &a[1..]),
+                abbreviation: Some((*a).into()),
+                published_on: Some("2026-11-06T00:00:00".into()),
+            })
+            .collect();
+        import_groups(&mut conn, &groups, "2026-12-11").unwrap();
+        let mut products = Vec::new();
+        let mut pid = 900_000;
+        for (g, _, _, _, _, n) in &cases {
+            for num in 1..=*n {
+                pid += 1;
+                products.push(TcgProduct {
+                    product_id: pid,
+                    group_id: *g,
+                    name: format!("Card {num} - {num:02}"),
+                    image_url: None,
+                    url: None,
+                    image_count: 0,
+                    extended_data: vec![ExtendedDatum {
+                        name: "Number".into(),
+                        value: format!("{num:02}"),
+                    }],
+                });
+            }
+        }
+        import_products(&mut conn, &products, "2026-12-11").unwrap();
+        synthesize_cards_for_bridges(&mut conn).unwrap();
+
+        for (g, _, code, name, series, n) in &cases {
+            let row: (String, String, Option<String>) = conn
+                .query_row(
+                    "SELECT name, series, ptcgo_code FROM sets WHERE set_code = ?1",
+                    [code],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(row, ((*name).into(), (*series).into(), None), "{code}");
+            let linked: Option<String> = conn
+                .query_row(
+                    "SELECT set_code FROM tcgplayer_groups WHERE group_id = ?1",
+                    [g],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(linked.as_deref(), Some(*code));
+            let cards: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM cards WHERE set_code = ?1",
+                    [code],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cards, *n, "{code}: one card per collector number");
+        }
+
+        drop(conn);
+        let user = pkdump_db::connect_user(&dir.path().join("collection.sqlite"), &shared).unwrap();
+        let listed: std::collections::HashMap<String, bool> = pkdump_db::sets::list_sets(&user)
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.set_code, s.synthesized))
+            .collect();
+        for code in ["mcd23", "mcd24", "mcd26"] {
+            assert_eq!(
+                listed.get(code),
+                Some(&true),
+                "{code} listed as synthesized"
+            );
+        }
+    }
+
+    #[test]
     fn restore_truncated_set_total_only_fires_on_agreeing_name_fraction() {
         // The quirk: upstream "Number" lost the "/146" the name still has.
         assert_eq!(

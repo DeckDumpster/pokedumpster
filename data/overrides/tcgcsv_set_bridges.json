@@ -70,7 +70,7 @@
   {
     "tcgcsv_group_id": 1401,
     "set_code": "mcd11",
-    "comment": "Bridge the McDonald's promo sets. pokemontcg.io names them \"McDonald's Collection <year>\"; TCGCSV names the groups \"McDonald's Promos <year>\" (2021's is \"McDonald's 25th Anniversary Promos\"). 'Collection' against 'Promos' is a rename, not a convention — swapping one for the other in normalize_set_name would be a guess applied to the whole catalog — so each year takes a row. The abbreviations (M11..M24) match no ptcgo_code; these sets carry none at all. Every year was verified by collector-number overlap: each group holds exactly the set's numbers and no others. TCGCSV also has McDonald's Promos 2023 (23306) and 2024 (24163), which pokemontcg.io has not published — those need a synthesized set, not a bridge, and are filed separately. See pd-v0oi."
+    "comment": "Bridge the McDonald's promo sets. pokemontcg.io names them \"McDonald's Collection <year>\"; TCGCSV names the groups \"McDonald's Promos <year>\" (2021's is \"McDonald's 25th Anniversary Promos\"). 'Collection' against 'Promos' is a rename, not a convention — swapping one for the other in normalize_set_name would be a guess applied to the whole catalog — so each year takes a row. The abbreviations (M11..M24) match no ptcgo_code; these sets carry none at all. Every year was verified by collector-number overlap: each group holds exactly the set's numbers and no others. TCGCSV also has McDonald's Promos 2023 (23306), 2024 (24163) and 2026 (24938), which pokemontcg.io has not published — those take synthesized sets (mcd23, mcd24, mcd26, below the mcd22 entry), not bridges. See pd-v0oi."
   },
   {
     "tcgcsv_group_id": 1427,
@@ -116,5 +116,38 @@
     "tcgcsv_group_id": 3150,
     "set_code": "mcd22",
     "comment": "See the mcd11 entry — same class, verified the same way (pd-v0oi)."
+  },
+  {
+    "tcgcsv_group_id": 23306,
+    "set_code": "mcd23",
+    "synthesize": {
+      "name": "McDonald's Collection 2023",
+      "series": "Scarlet & Violet",
+      "release_date": "2023/09/12"
+    },
+    "synthesize_cards": true,
+    "comment": "Synthesize mcd23. pokemontcg.io has not published McDonald's Collection 2023; the set row and cards are built from TCGCSV group 23306 (McDonald's Promos 2023). The code follows its mcd<yy> convention, so when upstream publishes it, its upserts replace this row in place. See sp-fqtwhk."
+  },
+  {
+    "tcgcsv_group_id": 24163,
+    "set_code": "mcd24",
+    "synthesize": {
+      "name": "McDonald's Collection 2024",
+      "series": "Scarlet & Violet",
+      "release_date": "2025/01/21"
+    },
+    "synthesize_cards": true,
+    "comment": "Synthesize mcd24. pokemontcg.io has not published McDonald's Collection 2024; the set row and cards are built from TCGCSV group 24163 (McDonald's Promos 2024). The code follows its mcd<yy> convention, so when upstream publishes it, its upserts replace this row in place. See sp-fqtwhk."
+  },
+  {
+    "tcgcsv_group_id": 24938,
+    "set_code": "mcd26",
+    "synthesize": {
+      "name": "McDonald's Collection 2026",
+      "series": "Mega Evolution",
+      "release_date": "2026/11/06"
+    },
+    "synthesize_cards": true,
+    "comment": "Synthesize mcd26. pokemontcg.io has not published McDonald's Collection 2026; the set row and cards are built from TCGCSV group 24938 (McDonald's Promos 2026). The code follows its mcd<yy> convention, so when upstream publishes it, its upserts replace this row in place. See sp-fqtwhk."
   }
 ]

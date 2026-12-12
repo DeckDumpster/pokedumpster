@@ -2297,7 +2297,7 @@ mod tests {
                 "M23",
                 "mcd23",
                 "McDonald's Collection 2023",
-                "Scarlet & Violet",
+                "Other",
                 12_i64,
             ),
             (
@@ -2305,7 +2305,7 @@ mod tests {
                 "M24",
                 "mcd24",
                 "McDonald's Collection 2024",
-                "Scarlet & Violet",
+                "Other",
                 13,
             ),
             (
@@ -2313,7 +2313,7 @@ mod tests {
                 "M26",
                 "mcd26",
                 "McDonald's Collection 2026",
-                "Mega Evolution",
+                "Other",
                 15,
             ),
         ];
@@ -2389,6 +2389,45 @@ mod tests {
                 Some(&true),
                 "{code} listed as synthesized"
             );
+        }
+    }
+
+    #[test]
+    fn synthesized_mcdonalds_rows_with_an_era_series_converge_to_other() {
+        // sp-3tg2vl. Production already holds these rows under their era
+        // series; the next refresh must move them, with no hand edit.
+        let (_d, mut conn) = shared_db();
+        let existing = [
+            (23306_i64, "mcd23", "Scarlet & Violet"),
+            (24163, "mcd24", "Scarlet & Violet"),
+            (24938, "mcd26", "Mega Evolution"),
+        ];
+        for (_, code, series) in existing {
+            conn.execute(
+                "INSERT INTO sets (set_code, name, series) VALUES (?1, ?1, ?2)",
+                [code, series],
+            )
+            .unwrap();
+        }
+        let groups: Vec<TcgGroup> = existing
+            .iter()
+            .map(|(group_id, code, _)| TcgGroup {
+                group_id: *group_id,
+                name: format!("McDonald's Promos 20{}", &code[3..]),
+                abbreviation: None,
+                published_on: None,
+            })
+            .collect();
+
+        import_groups(&mut conn, &groups, "2026-12-12").unwrap();
+
+        for (_, code, _) in existing {
+            let series: String = conn
+                .query_row("SELECT series FROM sets WHERE set_code = ?1", [code], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(series, "Other", "{code}");
         }
     }
 

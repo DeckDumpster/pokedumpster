@@ -90,14 +90,21 @@ fn every_marker_is_something_the_kernel_really_contains() {
     // gate's cargo cache does not hold, and it took minutes even where it worked. Not a path
     // under `$CARGO_HOME` either: a canary builds against a kit that is a path or patched
     // dependency and has no git checkout at all. The one place that is true wherever cargo found
-    // the kit is the dep-info it wrote when it compiled the crate, next to this test binary.
-    let deps = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let kit_src = std::fs::read_dir(&deps)
-        .unwrap()
+    // the kit is the dep-info it wrote when it compiled the crate, in the build directory this
+    // test binary is in. Cargo lays that out as `build/<package>/<hash>/out`, so this binary is
+    // three levels below `build`, and the kit's dep-info is under its own package there.
+    let exe = std::env::current_exe().unwrap();
+    let kit_builds = exe
+        .ancestors()
+        .nth(4)
+        .expect("this test binary is at build/<package>/<hash>/out")
+        .join("dumpster-kit-tenancy");
+    let kit_src = std::fs::read_dir(&kit_builds)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter_map(|hash| std::fs::read_dir(hash.path().join("out")).ok())
+        .flatten()
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
@@ -120,7 +127,7 @@ fn every_marker_is_something_the_kernel_really_contains() {
         .unwrap_or_else(|| {
             panic!(
                 "no dep-info for dumpster-kit-tenancy under {}",
-                deps.display()
+                kit_builds.display()
             )
         });
     let mut all = Vec::new();

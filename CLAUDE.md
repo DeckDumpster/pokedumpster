@@ -1297,7 +1297,10 @@ sent to the https origin and completes) — supplied from the 0600 env file on t
 prod host, never git. It is independent of Cloudflare Access, so the app keeps working behind its
 Access app until that is removed. Unconfigured, nothing changes (CI, tests, local).
 
-Every human path (SPA, assets, `/api`) needs a session in the group; outside it is a 403 page. The
+Every human path (SPA, assets, `/api`) needs a session in the group; outside it is a 403 page. A
+request other than GET, HEAD or OPTIONS is also a 403 unless its `Origin` is that of
+`PKDUMP_OIDC_REDIRECT_URL` (with no `Origin`, `Sec-Fetch-Site: same-origin`): `oidc::same_origin_layer`,
+one layer over every route but `/auth/*`. The
 **automation paths** — `/health` and `/api/backup-status` (read by `alarm-status.sh` from localhost)
 — are served without one: they expose no tenant data and were already unauthenticated, and nothing
 here uses a Cloudflare service token, so there is no narrow Access app or bearer token to keep.

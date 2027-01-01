@@ -187,7 +187,8 @@ fn app(
     state: AppState,
     static_dir: PathBuf,
     data_dir: PathBuf,
-    oidc: Option<Arc<dumpster_kit_oidc::Oidc>>,
+    // The sign-in layer and the site's own origin (`oidc::own_origin`).
+    oidc: Option<(Arc<dumpster_kit_oidc::Oidc>, Arc<str>)>,
     machine: Option<Arc<oidc::Machine>>,
 ) -> Router {
     let index_html = std::fs::read_to_string(static_dir.join("index.html")).unwrap_or_else(|_| {
@@ -263,7 +264,9 @@ fn app(
     // (and `/auth/*`, which the module mounts). Wrapped around everything above, the SPA and
     // its assets included, so a signed-out browser never sees the app — only the redirect.
     let router = match oidc {
-        Some(o) => {
+        Some((o, own)) => {
+            // Inside the session layer, and over every route above (sp-iserli).
+            let router = router.layer(middleware::from_fn_with_state(own, oidc::same_origin_layer));
             let router = router.layer(middleware::from_fn_with_state(o.clone(), sign_in_gate));
             // Outside the session layer: it decides bearer tokens and the closed `/health`.
             let router = match machine {
@@ -425,7 +428,8 @@ pub async fn serve(cfg: ServeConfig) -> anyhow::Result<()> {
                 "pkdump: OIDC sign-in is ON — group {} required",
                 c.required_group
             );
-            Some(oidc::connect(c).await?)
+            let own = oidc::own_origin(&c.redirect_url)?;
+            Some((oidc::connect(c).await?, own))
         }
         None => {
             println!("pkdump: OIDC sign-in is NOT configured — no app-level sign-in");
@@ -522,7 +526,7 @@ mod tests {
         shared: &std::path::Path,
         tenants: Tenants,
         access: Option<Arc<access::AccessState>>,
-        oidc: Option<Arc<dumpster_kit_oidc::Oidc>>,
+        oidc: Option<(Arc<dumpster_kit_oidc::Oidc>, Arc<str>)>,
     ) -> Router {
         router_with_machine(dir, shared, tenants, access, oidc, None)
     }
@@ -532,7 +536,7 @@ mod tests {
         shared: &std::path::Path,
         tenants: Tenants,
         access: Option<Arc<access::AccessState>>,
-        oidc: Option<Arc<dumpster_kit_oidc::Oidc>>,
+        oidc: Option<(Arc<dumpster_kit_oidc::Oidc>, Arc<str>)>,
         machine: Option<Arc<oidc::Machine>>,
     ) -> Router {
         let registry = {
@@ -1650,6 +1654,8 @@ mod tests {
             p: FakeProvider,
             /// Seconds the sign-in layer's clock is ahead of the real one.
             ahead: Arc<std::sync::atomic::AtomicI64>,
+            /// The origin of the configured redirect URL.
+            own: Arc<str>,
             _dir: tempfile::TempDir,
             _fx: Option<TestAccessFixture>,
         }
@@ -1750,6 +1756,7 @@ mod tests {
                     std::time::Duration::from_secs(30 * 86_400)
                 );
                 cfg.session_ttl = prod.session_ttl;
+                let own = oidc::own_origin(&cfg.redirect_url).unwrap();
                 let ahead = Arc::new(std::sync::atomic::AtomicI64::new(0));
                 let clock = ahead.clone();
                 let o = dumpster_kit_oidc::Oidc::discover_with_clock(
@@ -1764,12 +1771,13 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let shared = seed(dir.path());
                 let (tenants, access) = build(dir.path(), &shared);
-                let app = router_with(dir.path(), &shared, tenants, access, Some(o));
+                let app = router_with(dir.path(), &shared, tenants, access, Some((o, own.clone())));
                 Browser {
                     app,
                     jar: vec![],
                     ahead,
                     p,
+                    own,
                     _dir: dir,
                     _fx: None,
                 }
@@ -1785,7 +1793,9 @@ mod tests {
                 uri: &str,
                 body: Option<&str>,
             ) -> axum::response::Response {
-                self.send_with(method, uri, &[], body).await
+                // As a browser on the site's own pages sends it.
+                let own = self.own.clone();
+                self.send_with(method, uri, &[("origin", &own)], body).await
             }
 
             fn advance(&self, secs: i64) {
@@ -2010,6 +2020,125 @@ mod tests {
                 b.get("/api/conditions").await.status(),
                 StatusCode::UNAUTHORIZED
             );
+        }
+
+        /// Every path the router serves, read off the router itself so that a route added
+        /// later is tested with nobody listing it. Path parameters are filled with `1`, which
+        /// is the id of the rows the test seeds. `/auth/*` is the OIDC module's own.
+        fn served_paths(router: &Router) -> Vec<String> {
+            let debug = format!("{router:?}");
+            let mut paths: Vec<String> = debug
+                .split("RouteId(")
+                .filter_map(|s| s.split_once("): \"/")?.1.split_once('"'))
+                .map(|(p, _)| {
+                    let filled: Vec<&str> = p
+                        .split('/')
+                        .map(|seg| if seg.starts_with('{') { "1" } else { seg })
+                        .collect();
+                    format!("/{}", filled.join("/"))
+                })
+                .filter(|p| !p.starts_with("/auth/") && p != "/signed-out")
+                .collect();
+            paths.sort();
+            paths.dedup();
+            paths
+        }
+
+        async fn json_of(r: axum::response::Response) -> serde_json::Value {
+            serde_json::from_str(&body_string(r).await).unwrap()
+        }
+
+        /// The whole collection database, less the stamp of when it was read.
+        async fn everything(b: &mut Browser) -> serde_json::Value {
+            let mut v = json_of(b.get("/api/export/json").await).await;
+            v.as_object_mut().unwrap().remove("exported_at");
+            v
+        }
+
+        #[tokio::test]
+        async fn a_change_is_served_only_to_the_sites_own_origin() {
+            const CHANGES: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
+            let mut b = Browser::new().await;
+            b.sign_in(TokenSpec::default()).await;
+            for (method, uri, body) in [
+                ("POST", "/api/deck-groups", r#"{"name":"Cube"}"#),
+                ("POST", "/api/decks", r#"{"name":"Pack","group_id":1}"#),
+                ("POST", "/api/collection", ADD_CARD),
+                ("PUT", "/api/collection/1/move", r#"{"deck_id":1}"#),
+            ] {
+                let r = b.send(method, uri, Some(body)).await;
+                assert!(r.status().is_success(), "{method} {uri}: {}", r.status());
+            }
+            let before = everything(&mut b).await;
+
+            let paths = served_paths(&b.app);
+            for known in [
+                "/api/deck-groups/1/release",
+                "/api/orders/1/receive",
+                "/api/import/unresolved/1/dismiss",
+            ] {
+                assert!(paths.iter().any(|p| p == known), "{known} not in {paths:?}");
+            }
+            // A sibling under the same domain, a foreign site, an opaque origin, the own host
+            // on another scheme and port, and neither header.
+            let refused: [&[(&str, &str)]; 8] = [
+                &[("origin", "http://other.app.test")],
+                &[("origin", "https://evil.example")],
+                &[("origin", "null")],
+                &[("origin", "https://app.test")],
+                &[("origin", "http://app.test:8080")],
+                // The `Host` a request names says nothing about the site's address.
+                &[("host", "evil.example"), ("origin", "http://evil.example")],
+                &[("sec-fetch-site", "same-site")],
+                &[],
+            ];
+            for path in &paths {
+                for method in CHANGES {
+                    for headers in refused {
+                        let r = b.send_with(method, path, headers, None).await;
+                        assert_eq!(
+                            r.status(),
+                            StatusCode::FORBIDDEN,
+                            "{method} {path} {headers:?}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(everything(&mut b).await, before, "a refused request landed");
+
+            // From the site itself every one of them reaches its route, whatever it answers.
+            let own = b.own.clone();
+            let accepted: [&[(&str, &str)]; 2] =
+                [&[("origin", &own)], &[("sec-fetch-site", "same-origin")]];
+            for headers in accepted {
+                for path in &paths {
+                    for method in CHANGES {
+                        let status = b.send_with(method, path, headers, None).await.status();
+                        assert!(
+                            status != StatusCode::FORBIDDEN && status != StatusCode::UNAUTHORIZED,
+                            "{method} {path} {headers:?}: {status}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_change_from_the_own_origin_lands_and_signing_out_needs_no_origin() {
+            let mut b = Browser::new().await;
+            b.sign_in(TokenSpec::default()).await;
+            let r = b.send("POST", "/api/collection", Some(ADD_CARD)).await;
+            assert_eq!(r.status(), StatusCode::CREATED);
+            let r = b.get("/api/collection").await;
+            assert!(body_string(r).await.contains("sv3pt5-1-normal"));
+
+            let r = b.send_with("POST", "/auth/logout", &[], None).await;
+            assert_eq!(r.status(), StatusCode::SEE_OTHER);
+            // Signed out, a change is a 401 as before, wherever it came from.
+            let r = b
+                .send_with("POST", "/api/collection", &[], Some(ADD_CARD))
+                .await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
         }
 
         /// sp-xnr4k9, the production shape: multi-tenant, OIDC on, Access variables set but no
@@ -2358,6 +2487,7 @@ mod tests {
                     .filter(|x| !(health_requires_auth && **x == "/health"))
                     .map(|s| s.to_string())
                     .collect();
+                let own = oidc::own_origin(&cfg.redirect_url).unwrap();
                 let o = oidc::connect(cfg).await.unwrap();
                 let m = oidc::Machine::connect(
                     oidc::MachineConfig {
@@ -2378,7 +2508,14 @@ mod tests {
                     shared.clone(),
                 )
                 .unwrap();
-                let app = router_with_machine(dir.path(), &shared, tenants, None, Some(o), Some(m));
+                let app = router_with_machine(
+                    dir.path(),
+                    &shared,
+                    tenants,
+                    None,
+                    Some((o, own)),
+                    Some(m),
+                );
                 Site { app, p, _dir: dir }
             }
 

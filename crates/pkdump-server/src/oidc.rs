@@ -8,6 +8,9 @@
 //! of `PKDUMP_OIDC_REQUIRED_GROUP` (`poke-users`). The machine paths in [`MACHINE_PATHS`] are
 //! served without one, and are the only ones.
 //!
+//! A request that can change something must also come from the site's own origin; see
+//! [`same_origin_layer`].
+//!
 //! # The automation paths
 //!
 //! * `/health` — liveness; returns `ok`.
@@ -40,7 +43,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use dumpster_kit_oidc::{Oidc, OidcConfig};
@@ -241,6 +244,44 @@ impl Machine {
     }
 }
 
+/// The site's own origin (scheme, host and any non-default port), as a browser spells it in
+/// `Origin`, taken from the configured redirect URL.
+pub(crate) fn own_origin(redirect_url: &str) -> anyhow::Result<Arc<str>> {
+    let origin = reqwest::Url::parse(redirect_url)?.origin();
+    if !origin.is_tuple() {
+        // An opaque origin is spelled `null`, which any sandboxed page can send.
+        anyhow::bail!("{PREFIX}_OIDC_REDIRECT_URL must be an http or https URL");
+    }
+    Ok(origin.ascii_serialization().into())
+}
+
+/// Refuse, with a 403, a request that can change something unless it came from this site's own
+/// origin: a session cookie is sent from any site under the same domain. `Origin` decides; where
+/// it is missing, `Sec-Fetch-Site: same-origin` is accepted; with neither it is refused. The
+/// request's `Host` is never consulted.
+///
+/// Mounted inside the session layer, so a signed-out request is still a 401, and not over
+/// `/auth/*`, which the OIDC module mounts itself.
+pub(crate) async fn same_origin_layer(
+    State(own): State<Arc<str>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let reads_only = [Method::GET, Method::HEAD, Method::OPTIONS].contains(req.method());
+    let headers = req.headers();
+    let from_here = match headers.get(header::ORIGIN) {
+        Some(origin) => origin.as_bytes() == own.as_bytes(),
+        None => headers
+            .get("sec-fetch-site")
+            .is_some_and(|v| v == "same-origin"),
+    };
+    if reads_only || from_here {
+        next.run(req).await
+    } else {
+        (StatusCode::FORBIDDEN, "cross-origin request refused").into_response()
+    }
+}
+
 /// Fetch discovery and prime the JWKS. A failure is a failed startup.
 pub async fn connect(cfg: OidcConfig) -> anyhow::Result<Arc<Oidc>> {
     Ok(Oidc::discover(cfg).await?)
@@ -263,6 +304,23 @@ mod tests {
     fn nothing_set_is_not_configured() {
         let r = config_from(lookup(&[]), ["PATH".to_string()].into_iter()).unwrap();
         assert!(r.is_none());
+    }
+
+    #[test]
+    fn the_own_origin_is_the_redirect_urls_as_a_browser_spells_it() {
+        for (url, origin) in [
+            (
+                "https://Poke.Example:443/auth/callback",
+                "https://poke.example",
+            ),
+            (
+                "http://localhost:8090/auth/callback",
+                "http://localhost:8090",
+            ),
+        ] {
+            assert_eq!(&*own_origin(url).unwrap(), origin);
+        }
+        assert!(own_origin("app:/auth/callback").is_err());
     }
 
     #[test]
